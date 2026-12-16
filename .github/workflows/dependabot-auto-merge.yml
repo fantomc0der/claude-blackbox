@@ -64,6 +64,10 @@ jobs:
           }
 
           failed=0
+          note=""
+          if [ "$DRY_RUN" = "true" ]; then
+            note="Dry run, nothing changed: "
+          fi
           # A request this recent is still Dependabot's to answer. An older one
           # it never acted on is asked again.
           retry_after=$(date -u -d '6 hours ago' +%Y-%m-%dT%H:%M:%SZ)
@@ -122,7 +126,7 @@ jobs:
             # waits for the required checks and an up-to-date branch.
             if [ "$(jq -r '.auto_merge != null' <<<"$info")" != "true" ]; then
               if act gh pr merge "$pr" --repo "$REPO" --squash --auto --match-head-commit "$sha"; then
-                echo "::notice::Enabled squash auto-merge for #$pr."
+                echo "::notice::${note}Enabled squash auto-merge for #$pr."
               else
                 echo "::error::Could not enable auto-merge for #$pr."
                 failed=1
@@ -150,7 +154,7 @@ jobs:
               continue
             fi
             if act gh pr comment "$pr" --repo "$REPO" --body "@dependabot rebase"; then
-              echo "::notice::Asked Dependabot to rebase #$pr, $behind commit(s) behind main."
+              echo "::notice::${note}Asked Dependabot to rebase #$pr, $behind commit(s) behind main."
             else
               echo "::error::Could not ask Dependabot to rebase #$pr."
               failed=1
