@@ -1,67 +1,160 @@
 name: Dependabot Auto-Merge
 
+# GitHub blocks `pull_request_target` on public repositories by default, and a
+# `pull_request` run started by Dependabot gets no repository secrets, so this
+# workflow cannot act on a Dependabot pull request from the pull request's own
+# event. It sweeps every open Dependabot pull request instead, on events that
+# only ever run the default branch's copy of this file: a finished CI run, a
+# push to main, a daily schedule, and a manual dispatch.
+#
+# The event payload decides only whether the sweep runs. Every pull request is
+# read back from the API, and nothing from a pull request is checked out or
+# executed.
 on:
-  pull_request_target:
-    types: [opened, reopened, ready_for_review, synchronize]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  push:
+    branches:
+      - main
+  schedule:
+    - cron: "23 15 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Report what the sweep would do without doing it
+        type: boolean
+        default: false
+
+# Sweeps are idempotent, so a queued one can stand in for any that arrive
+# while another is running.
+concurrency:
+  group: dependabot-auto-merge
+  cancel-in-progress: false
+
+# Every call below uses PR_AUTOMATION_PAT. A merge or comment made with the
+# workflow token would not start CI on main, and Dependabot only takes
+# commands from accounts with push access.
+permissions: {}
 
 jobs:
-  auto-merge:
-    if: github.actor == 'dependabot[bot]'
+  sweep:
+    # CI finishes on every pull request, but only a run Dependabot started can
+    # change what the sweep finds.
+    if: |
+      github.event_name != 'workflow_run' ||
+      github.event.workflow_run.actor.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      pull-requests: write
-      checks: read
+    timeout-minutes: 10
     steps:
-      - name: Read Dependabot metadata
-        id: metadata
-        uses: dependabot/fetch-metadata@v3
-        with:
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Enable auto-merge for patch and minor updates
-        if: |
-          steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
-          steps.metadata.outputs.update-type == 'version-update:semver-minor'
+      - name: Enable auto-merge and rebase stale Dependabot pull requests
         env:
           GH_TOKEN: ${{ secrets.PR_AUTOMATION_PAT }}
-          PR: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
-          SHA: ${{ github.event.pull_request.head.sha }}
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
         run: |
           set -euo pipefail
-          required=(
-            "app"
-            "e2e"
-            "desktop (ubuntu-22.04)"
-            "desktop (macos-latest)"
-            "desktop (windows-latest)"
-          )
-          deadline=$(( $(date +%s) + 3600 ))
-          while :; do
-            checks=$(gh api "repos/$REPO/commits/$SHA/check-runs" \
-              --jq '[.check_runs[] | {name, status, conclusion}]')
-            waiting=0
-            for name in "${required[@]}"; do
-              conclusion=$(jq -r --arg name "$name" \
-                '[.[] | select(.name == $name)] | last | .conclusion // ""' <<<"$checks")
-              status=$(jq -r --arg name "$name" \
-                '[.[] | select(.name == $name)] | last | .status // ""' <<<"$checks")
-              if [ "$conclusion" = "failure" ] || [ "$conclusion" = "cancelled" ] || [ "$conclusion" = "timed_out" ]; then
-                echo "::error::$name concluded $conclusion"
-                exit 1
-              fi
-              if [ "$status" != "completed" ] || [ "$conclusion" != "success" ]; then
-                waiting=1
-              fi
-            done
-            if [ "$waiting" -eq 0 ]; then
-              break
+
+          act() {
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "dry run: $*"
+            else
+              "$@"
             fi
-            if [ "$(date +%s)" -ge "$deadline" ]; then
-              echo "$checks"
-              echo "::error::Timed out waiting for CI on $SHA"
-              exit 1
+          }
+
+          failed=0
+          # A request this recent is still Dependabot's to answer. An older one
+          # it never acted on is asked again.
+          retry_after=$(date -u -d '6 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+
+          prs=$(gh pr list --repo "$REPO" --app dependabot --state open --base main \
+            --limit 100 --json number --jq '.[].number')
+          if [ -z "$prs" ]; then
+            echo "No open Dependabot pull requests."
+            exit 0
+          fi
+
+          for pr in $prs; do
+            info=$(gh api "repos/$REPO/pulls/$pr")
+            sha=$(jq -r '.head.sha' <<<"$info")
+
+            ours=$(jq -r --arg repo "$REPO" '
+              .state == "open" and .draft == false and .base.ref == "main"
+              and .user.login == "dependabot[bot]" and .user.type == "Bot"
+              and .head.repo.full_name == $repo' <<<"$info")
+            if [ "$ours" != "true" ]; then
+              echo "#$pr: skipped, not an open Dependabot pull request from this repository."
+              continue
             fi
-            sleep 20
+
+            # Dependabot's commits are signed by GitHub. A pull request someone
+            # else has pushed to is no longer only what Dependabot proposed, so
+            # it is left for a person, and Dependabot would refuse to rebase it.
+            commits=$(gh api --paginate "repos/$REPO/pulls/$pr/commits" --jq '.[] | {
+              sha,
+              author: .author.login,
+              verified: .commit.verification.verified,
+              date: .commit.committer.date,
+              message: .commit.message
+            }' | jq -s .)
+            if [ "$(jq -r 'last.sha' <<<"$commits")" != "$sha" ]; then
+              echo "#$pr: skipped, its head moved while it was being read."
+              continue
+            fi
+            foreign=$(jq '[.[] | select(.author != "dependabot[bot]" or .verified != true)] | length' <<<"$commits")
+            if [ "$foreign" -ne 0 ]; then
+              echo "#$pr: left for a person, it carries commits Dependabot did not sign."
+              continue
+            fi
+
+            # Dependabot records each dependency's update type in the commit
+            # message. Every one must be a patch or minor update, and an update
+            # with no recorded type is not assumed to be safe.
+            types=$(jq -r '.[].message' <<<"$commits" \
+              | sed -n 's/^[[:space:]]*update-type:[[:space:]]*//p')
+            if [ -z "$types" ] || grep -qvxE 'version-update:semver-(patch|minor)' <<<"$types"; then
+              echo "#$pr: left for a person, it is not only patch and minor updates."
+              continue
+            fi
+
+            # The ruleset on main decides when the merge happens: auto-merge
+            # waits for the required checks and an up-to-date branch.
+            if [ "$(jq -r '.auto_merge != null' <<<"$info")" != "true" ]; then
+              if act gh pr merge "$pr" --repo "$REPO" --squash --auto --match-head-commit "$sha"; then
+                echo "::notice::Enabled squash auto-merge for #$pr."
+              else
+                echo "::error::Could not enable auto-merge for #$pr."
+                failed=1
+                continue
+              fi
+            fi
+
+            # main requires branches to be up to date, so each merge leaves the
+            # other open pull requests unable to merge until they are rebased.
+            # Dependabot only rebases on its own schedule or on a conflict.
+            behind=$(gh api "repos/$REPO/compare/main...$sha" --jq '.behind_by')
+            if [ "$behind" -eq 0 ]; then
+              echo "#$pr: up to date with main."
+              continue
+            fi
+            head_date=$(jq -r 'last.date' <<<"$commits")
+            asked=$(gh api --paginate "repos/$REPO/issues/$pr/comments" --jq '
+              .[]
+              | select(.author_association == "OWNER" or .author_association == "MEMBER"
+                  or .author_association == "COLLABORATOR")
+              | select(.body | test("^\\s*@dependabot rebase\\s*$"))
+              | .created_at' | tail -n 1)
+            if [[ -n "$asked" && "$asked" > "$head_date" && "$asked" > "$retry_after" ]]; then
+              echo "#$pr: $behind commit(s) behind main, rebase already requested at $asked."
+              continue
+            fi
+            if act gh pr comment "$pr" --repo "$REPO" --body "@dependabot rebase"; then
+              echo "::notice::Asked Dependabot to rebase #$pr, $behind commit(s) behind main."
+            else
+              echo "::error::Could not ask Dependabot to rebase #$pr."
+              failed=1
+            fi
           done
-          gh pr merge "$PR" --repo "$REPO" --squash --auto
+
+          exit "$failed"
