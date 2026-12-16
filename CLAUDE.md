@@ -42,6 +42,7 @@ bun start --state-dir .blackbox/review-state --port 12004
 
 - Use Bun, not Node, for scripts, builds, and tests. The lockfile is `bun.lock`; do not introduce `package-lock.json`, `yarn.lock`, or the legacy binary `bun.lockb`.
 - GitHub's current Dependabot Bun image cannot parse this repository's lockfile version 2. JavaScript updates are handled by the scheduled `Dependency Maintenance` workflow; Dependabot remains enabled for Cargo, Actions, and security alerts.
+- GitHub blocks `pull_request_target` on public repositories by default, and a blocked workflow fails at startup without notifying anyone. `Dependabot Auto-Merge` therefore sweeps the open Dependabot pull requests from `workflow_run`, `push`, and `schedule` events, which only run the copy of the workflow on `main`. Do not move it back to a pull request trigger, and test a change to it with a `dry_run` dispatch.
 - Solid and `@solidjs/web` are pinned to the same Solid 2 prerelease, with a matching compiler plugin. Upgrade the runtime, renderer, and plugin together.
 - Browser tests use Bun's test runner and an installed Microsoft Edge through Playwright. Do not replace them with Playwright's Node test runner without intentionally redesigning the harness.
 - `src-tauri/binaries`, `src-tauri/gen`, `src-tauri/target`, and `dist` are generated. Only the `.gitkeep`, Tauri source/configuration, Cargo lockfile, and selected desktop icons belong in git.
