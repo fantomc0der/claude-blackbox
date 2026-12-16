@@ -62,19 +62,14 @@ jobs:
             fi
           }
 
-          failed=0
           note=""
           if [ "$DRY_RUN" = "true" ]; then
             note="Dry run, nothing changed: "
           fi
-          prs=$(gh pr list --repo "$REPO" --app dependabot --state open --base main \
-            --limit 100 --json number --jq '.[].number')
-          if [ -z "$prs" ]; then
-            echo "No open Dependabot pull requests."
-            exit 0
-          fi
 
-          for pr in $prs; do
+          sweep_pr() {
+            local pr=$1 info sha ours commits current foreign types behind
+
             info=$(gh api "repos/$REPO/pulls/$pr")
             sha=$(jq -r '.head.sha' <<<"$info")
 
@@ -84,7 +79,7 @@ jobs:
               and .head.repo.full_name == $repo' <<<"$info")
             if [ "$ours" != "true" ]; then
               echo "#$pr: skipped, not an open Dependabot pull request from this repository."
-              continue
+              return 0
             fi
 
             # Two kinds of commit are expected: Dependabot's own, which GitHub
@@ -94,19 +89,24 @@ jobs:
             # Dependabot proposed, so it is left for a person.
             commits=$(gh api --paginate "repos/$REPO/pulls/$pr/commits" --jq '.[] | {
               sha,
+              parents: [.parents[].sha],
               verified: .commit.verification.verified,
               dependabot: (.author.login == "dependabot[bot]"),
               update: ((.parents | length) == 2 and .committer.login == "web-flow"),
               message: .commit.message
             }' | jq -s .)
-            if [ "$(jq --arg sha "$sha" 'any(.[]; .sha == $sha)' <<<"$commits")" != "true" ]; then
+            # The head read above must still be the tip: listed, and not the
+            # parent of anything pushed since.
+            current=$(jq --arg sha "$sha" '
+              any(.[]; .sha == $sha) and (any(.[]; .parents | index($sha)) | not)' <<<"$commits")
+            if [ "$current" != "true" ]; then
               echo "#$pr: skipped, its head moved while it was being read."
-              continue
+              return 0
             fi
             foreign=$(jq '[.[] | select(.verified != true or (.dependabot or .update | not))] | length' <<<"$commits")
             if [ "$foreign" -ne 0 ]; then
               echo "#$pr: left for a person, it carries commits that are neither Dependabot's nor a GitHub merge of main."
-              continue
+              return 0
             fi
 
             # Dependabot records each dependency's update type in the commit
@@ -116,7 +116,7 @@ jobs:
               | sed -n 's/^[[:space:]]*update-type:[[:space:]]*//p')
             if [ -z "$types" ] || grep -qvxE 'version-update:semver-(patch|minor)' <<<"$types"; then
               echo "#$pr: left for a person, it is not only patch and minor updates."
-              continue
+              return 0
             fi
 
             # The ruleset on main decides when the merge happens: auto-merge
@@ -126,8 +126,7 @@ jobs:
                 echo "::notice::${note}Enabled squash auto-merge for #$pr."
               else
                 echo "::error::Could not enable auto-merge for #$pr."
-                failed=1
-                continue
+                return 1
               fi
             fi
 
@@ -139,13 +138,38 @@ jobs:
             behind=$(gh api "repos/$REPO/compare/main...$sha" --jq '.behind_by')
             if [ "$behind" -eq 0 ]; then
               echo "#$pr: up to date with main."
-              continue
+              return 0
             fi
             if act gh api -X PUT "repos/$REPO/pulls/$pr/update-branch" \
               -f expected_head_sha="$sha" --silent; then
               echo "::notice::${note}Updated #$pr, which was $behind commit(s) behind main."
             else
               echo "::error::Could not update #$pr with main. It may conflict; Dependabot rebases a conflicting pull request it still owns, and \`@dependabot recreate\` rebuilds one it does not."
+              return 1
+            fi
+          }
+
+          prs=$(gh pr list --repo "$REPO" --app dependabot --state open --base main \
+            --limit 100 --json number --jq '.[].number')
+          if [ -z "$prs" ]; then
+            echo "No open Dependabot pull requests."
+            exit 0
+          fi
+
+          failed=0
+          for pr in $prs; do
+            # A pull request that cannot be read or changed must not stop the
+            # sweep of the others. Bash ignores errexit inside `if` and `||`,
+            # so the subshell runs as a plain command with errexit back on.
+            set +e
+            (
+              set -e
+              sweep_pr "$pr"
+            )
+            status=$?
+            set -e
+            if [ "$status" -ne 0 ]; then
+              echo "::error::The sweep of #$pr failed, the other pull requests were still swept."
               failed=1
             fi
           done
