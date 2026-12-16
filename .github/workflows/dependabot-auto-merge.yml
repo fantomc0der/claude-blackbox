@@ -32,9 +32,8 @@ concurrency:
   group: dependabot-auto-merge
   cancel-in-progress: false
 
-# Every call below uses PR_AUTOMATION_PAT. A merge or comment made with the
-# workflow token would not start CI on main, and Dependabot only takes
-# commands from accounts with push access.
+# Every call below uses PR_AUTOMATION_PAT. A merge or branch update made with
+# the workflow token would not start CI on the commit it creates.
 permissions: {}
 
 jobs:
@@ -47,7 +46,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Enable auto-merge and rebase stale Dependabot pull requests
+      - name: Enable auto-merge and update stale Dependabot pull requests
         env:
           GH_TOKEN: ${{ secrets.PR_AUTOMATION_PAT }}
           REPO: ${{ github.repository }}
@@ -68,10 +67,6 @@ jobs:
           if [ "$DRY_RUN" = "true" ]; then
             note="Dry run, nothing changed: "
           fi
-          # A request this recent is still Dependabot's to answer. An older one
-          # it never acted on is asked again.
-          retry_after=$(date -u -d '6 hours ago' +%Y-%m-%dT%H:%M:%SZ)
-
           prs=$(gh pr list --repo "$REPO" --app dependabot --state open --base main \
             --limit 100 --json number --jq '.[].number')
           if [ -z "$prs" ]; then
@@ -92,30 +87,32 @@ jobs:
               continue
             fi
 
-            # Dependabot's commits are signed by GitHub. A pull request someone
-            # else has pushed to is no longer only what Dependabot proposed, so
-            # it is left for a person, and Dependabot would refuse to rebase it.
+            # Two kinds of commit are expected: Dependabot's own, which GitHub
+            # signs, and the merges of main that GitHub creates when this sweep
+            # or the Update branch button brings the branch up to date. Anything
+            # pushed from a clone means the pull request is no longer only what
+            # Dependabot proposed, so it is left for a person.
             commits=$(gh api --paginate "repos/$REPO/pulls/$pr/commits" --jq '.[] | {
               sha,
-              author: .author.login,
               verified: .commit.verification.verified,
-              date: .commit.committer.date,
+              dependabot: (.author.login == "dependabot[bot]"),
+              update: ((.parents | length) == 2 and .committer.login == "web-flow"),
               message: .commit.message
             }' | jq -s .)
-            if [ "$(jq -r 'last.sha' <<<"$commits")" != "$sha" ]; then
+            if [ "$(jq --arg sha "$sha" 'any(.[]; .sha == $sha)' <<<"$commits")" != "true" ]; then
               echo "#$pr: skipped, its head moved while it was being read."
               continue
             fi
-            foreign=$(jq '[.[] | select(.author != "dependabot[bot]" or .verified != true)] | length' <<<"$commits")
+            foreign=$(jq '[.[] | select(.verified != true or (.dependabot or .update | not))] | length' <<<"$commits")
             if [ "$foreign" -ne 0 ]; then
-              echo "#$pr: left for a person, it carries commits Dependabot did not sign."
+              echo "#$pr: left for a person, it carries commits that are neither Dependabot's nor a GitHub merge of main."
               continue
             fi
 
             # Dependabot records each dependency's update type in the commit
             # message. Every one must be a patch or minor update, and an update
             # with no recorded type is not assumed to be safe.
-            types=$(jq -r '.[].message' <<<"$commits" \
+            types=$(jq -r '.[] | select(.dependabot) | .message' <<<"$commits" \
               | sed -n 's/^[[:space:]]*update-type:[[:space:]]*//p')
             if [ -z "$types" ] || grep -qvxE 'version-update:semver-(patch|minor)' <<<"$types"; then
               echo "#$pr: left for a person, it is not only patch and minor updates."
@@ -135,28 +132,20 @@ jobs:
             fi
 
             # main requires branches to be up to date, so each merge leaves the
-            # other open pull requests unable to merge until they are rebased.
-            # Dependabot only rebases on its own schedule or on a conflict.
+            # other open pull requests unable to merge. Dependabot only rebases
+            # on its weekly run or on a conflict, and does not reliably answer
+            # `@dependabot rebase`, so the branch is updated here. A lockfile
+            # that merges cleanly but wrongly fails `cargo test --locked` in CI.
             behind=$(gh api "repos/$REPO/compare/main...$sha" --jq '.behind_by')
             if [ "$behind" -eq 0 ]; then
               echo "#$pr: up to date with main."
               continue
             fi
-            head_date=$(jq -r 'last.date' <<<"$commits")
-            asked=$(gh api --paginate "repos/$REPO/issues/$pr/comments" --jq '
-              .[]
-              | select(.author_association == "OWNER" or .author_association == "MEMBER"
-                  or .author_association == "COLLABORATOR")
-              | select(.body | test("^\\s*@dependabot rebase\\s*$"))
-              | .created_at' | tail -n 1)
-            if [[ -n "$asked" && "$asked" > "$head_date" && "$asked" > "$retry_after" ]]; then
-              echo "#$pr: $behind commit(s) behind main, rebase already requested at $asked."
-              continue
-            fi
-            if act gh pr comment "$pr" --repo "$REPO" --body "@dependabot rebase"; then
-              echo "::notice::${note}Asked Dependabot to rebase #$pr, $behind commit(s) behind main."
+            if act gh api -X PUT "repos/$REPO/pulls/$pr/update-branch" \
+              -f expected_head_sha="$sha" --silent; then
+              echo "::notice::${note}Updated #$pr, which was $behind commit(s) behind main."
             else
-              echo "::error::Could not ask Dependabot to rebase #$pr."
+              echo "::error::Could not update #$pr with main. It may conflict; Dependabot rebases a conflicting pull request it still owns, and \`@dependabot recreate\` rebuilds one it does not."
               failed=1
             fi
           done
