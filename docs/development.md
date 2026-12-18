@@ -37,6 +37,10 @@ Open `http://127.0.0.1:12004` after checking that port is free. Desktop launcher
 
 Browser tests use **Bun's test runner with Playwright controlling installed Microsoft Edge**, not Playwright's Node-dependent test runner. They build the UI, preload the shared browser/server lifecycle across spec files, start an isolated fixture server on port `12003`, exercise real browser interactions, and audit accessibility with axe. Failed tests save screenshots and traces in ignored `test-results/`. No real transcripts are used by the test suite.
 
+## Pull requests
+
+A pull request that changes how the UI looks or behaves should show the change with screenshots in its description when they can be captured, taken from synthetic recordings only. The **Pull Requests** section of `CLAUDE.md` covers what to capture and how the images are hosted on the `pr-assets` branch.
+
 ## Inspecting recording formats
 
 To see which record types, keys, usage fields, models, and Claude Code versions a Claude data directory holds, run `bun scripts/inspect-format.ts` with an optional `--dir <path>` or `--json`. It reads the recordings read-only and prints only key names, short identifiers, and counts, never transcript content, paths, or ids, so its output can be shared when a Claude Code release changes the recording format.

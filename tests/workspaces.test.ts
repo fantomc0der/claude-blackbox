@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Workspace } from "../src/shared/types";
 import { emptyUsage } from "../src/server/usage";
-import { sourceFolders, visibleWorkspaces, workspaceSort } from "../src/client/lib/workspaces";
+import { selectFolders, sourceFolders, visibleWorkspaces, workspaceSort } from "../src/client/lib/workspaces";
 
 function workspace(name: string, count: number, costUSD: number): Workspace {
   return { id: `/work/${name}`, name, paths: [`/work/${name}`], count, grouped: false, usage: { ...emptyUsage(), requests: 1, costUSD } };
@@ -43,6 +43,16 @@ describe("workspace navigation", () => {
     expect(sourceFolders(catalog, "\\orbit-")).toHaveLength(3);
     expect(sourceFolders(catalog, "absent")).toEqual([]);
     expect(sourceFolders([], "orbit")).toEqual([]);
+  });
+
+  test("selects or clears only the folders in view, keeping hidden selections and their order", () => {
+    const selected = ["/work/hidden", "/work/b"];
+    expect(selectFolders(selected, ["/work/a", "/work/b", "/work/c"], true)).toEqual(["/work/hidden", "/work/b", "/work/a", "/work/c"]);
+    expect(selectFolders(selected, ["/work/a", "/work/b", "/work/c"], false)).toEqual(["/work/hidden"]);
+    expect(selectFolders([], ["/work/a"], true)).toEqual(["/work/a"]);
+    expect(selectFolders(selected, [], true)).toEqual(selected);
+    expect(selectFolders(selected, [], false)).toEqual(selected);
+    expect(selected).toEqual(["/work/hidden", "/work/b"]);
   });
 
   test("sorts real zero cost before unknown costs and uses deterministic tie breakers", () => {

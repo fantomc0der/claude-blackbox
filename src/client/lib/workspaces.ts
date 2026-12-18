@@ -23,6 +23,17 @@ export function sourceFolders(workspaces: Workspace[], filter = ""): SourceFolde
     .sort((left, right) => left.path.localeCompare(right.path));
 }
 
+/**
+ * The grouping dialog's selection after its select-all control acts on the folders in view. Only those are added or
+ * removed, so a folder the filter hides keeps its state, and the folders already selected keep their order.
+ */
+export function selectFolders(selected: string[], inView: string[], select: boolean): string[] {
+  const current = new Set(selected);
+  if (select) return [...selected, ...inView.filter(path => !current.has(path))];
+  const cleared = new Set(inView);
+  return selected.filter(path => !cleared.has(path));
+}
+
 export function visibleWorkspaces(workspaces: Workspace[], sort: WorkspaceSort, filter: string): Workspace[] {
   const matches = folderMatcher(filter);
   return workspaces.filter(workspace => matches(workspace.name) || workspace.paths.some(matches)).sort((left, right) => {

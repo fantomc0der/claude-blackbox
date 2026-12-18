@@ -203,3 +203,83 @@ test("the grouping dialog's folder filter narrows the source list without losing
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
 });
+
+test("the grouping dialog selects or clears every folder in the filtered view at once", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Group workspaces", exact: true }).click();
+  const dialog = page.locator("dialog.workspace-dialog");
+  const options = dialog.locator(".source-option");
+  const filter = dialog.getByLabel("Filter source folders");
+  const summary = dialog.locator(".source-label > span:last-child");
+  const all = dialog.getByRole("checkbox", { name: "Select all", exact: true });
+  const matchingAll = dialog.getByRole("checkbox", { name: "Select all matching", exact: true });
+  const checked = options.getByRole("checkbox", { checked: true });
+  await expect(all).not.toBeChecked();
+  await expect(all).toHaveJSProperty("indeterminate", false);
+  const paths = await options.allTextContents();
+  const matching = paths.filter(path => path.includes("/workspaces/"));
+  expect(matching.length).toBeGreaterThan(1);
+  expect(matching.length).toBeLessThan(paths.length - 1);
+  // Unfiltered, the control selects and clears the whole list.
+  await all.check();
+  await expect(checked).toHaveCount(paths.length);
+  await expect(summary).toHaveText(`${paths.length} selected`);
+  await all.uncheck();
+  await expect(checked).toHaveCount(0);
+  await expect(summary).toHaveText("0 selected");
+  // One folder chosen by hand shows as a partial selection, and survives while the filter hides it.
+  await options.filter({ hasText: "/synthetic/overview-app" }).getByRole("checkbox").check();
+  await expect(all).toHaveJSProperty("indeterminate", true);
+  await filter.fill("/workspaces/");
+  await expect(all).toHaveCount(0);
+  await expect(matchingAll).not.toBeChecked();
+  await expect(matchingAll).toHaveJSProperty("indeterminate", false);
+  await matchingAll.check();
+  await expect(checked).toHaveCount(matching.length);
+  await expect(summary).toHaveText(`${matching.length} of ${paths.length} match · ${matching.length + 1} selected`);
+  // Clearing one match makes the filtered view partial; the next click completes it rather than clearing it.
+  await options.first().getByRole("checkbox").uncheck();
+  await expect(matchingAll).toHaveJSProperty("indeterminate", true);
+  await matchingAll.click();
+  await expect(matchingAll).toBeChecked();
+  await expect(checked).toHaveCount(matching.length);
+  await matchingAll.uncheck();
+  await expect(checked).toHaveCount(0);
+  await expect(summary).toHaveText(`${matching.length} of ${paths.length} match · 1 selected`);
+  await filter.fill("no-such-folder");
+  await expect(matchingAll).toHaveCount(0);
+  await filter.fill("");
+  await expect(all).toHaveJSProperty("indeterminate", true);
+  await expect(checked).toHaveCount(1);
+  // The control stays in view while the list scrolls beneath it.
+  await dialog.locator(".source-options").evaluate(list => { list.scrollTop = list.scrollHeight; });
+  await expect(all).toBeInViewport();
+});
+
+test("selecting all in the grouping dialog skips folders another group already holds", async ({ page }) => {
+  await page.goto("/");
+  const group = await page.evaluate(async () => {
+    const response = await fetch("/api/groups", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "Select-all coverage", paths: ["/synthetic/workspaces/orbit", "/synthetic/workspaces/orbit-auth"] }) });
+    return await response.json() as { id: string };
+  });
+  try {
+    await page.reload();
+    await page.getByRole("button", { name: "Group workspaces", exact: true }).click();
+    const dialog = page.locator("dialog.workspace-dialog");
+    const options = dialog.locator(".source-option");
+    const all = dialog.getByRole("checkbox", { name: "Select all", exact: true });
+    await expect(options.filter({ hasText: "Already grouped" })).toHaveCount(2);
+    const available = await options.count() - 2;
+    await all.check();
+    await expect(options.getByRole("checkbox", { checked: true })).toHaveCount(available);
+    await expect(options.filter({ hasText: "Already grouped" }).getByRole("checkbox", { checked: true })).toHaveCount(0);
+    await expect(dialog.locator(".source-label > span:last-child")).toHaveText(`${available} selected`);
+    // A view holding only claimed folders has nothing to select, so the control is disabled instead of hidden.
+    await dialog.getByLabel("Filter source folders").fill("/synthetic/workspaces/orbit");
+    await expect(options).toHaveCount(2);
+    await expect(dialog.getByRole("checkbox", { name: "Select all matching", exact: true })).toBeDisabled();
+  } finally {
+    const status = await page.evaluate(id => fetch(`/api/groups/${id}`, { method: "DELETE", headers: { "Content-Type": "application/json" } }).then(response => response.status), group.id);
+    expect(status).toBe(200);
+  }
+});

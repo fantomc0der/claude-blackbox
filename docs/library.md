@@ -56,7 +56,7 @@ Sort recordings by recent or oldest activity, most records (every record Claude 
 
 ### Workspace groups
 
-Reversible workspace groups give worktrees or clones one shared history without moving files. Original working directories remain visible and filterable: grouped rows read "Orbit › orbit-auth", and an open replay names its folder, branch, recorded span, model, and, on a wide pane, the Claude Code version that wrote it under the title. Grouping is explicit—not guessed from similar folder names. **Ungroup** takes effect at once and offers **Undo** for 10 seconds, held open while the pointer or keyboard focus is on it, which restores the same group, folders, and workspace selection.
+Reversible workspace groups give worktrees or clones one shared history without moving files. Original working directories remain visible and filterable: grouped rows read "Orbit › orbit-auth", and an open replay names its folder, branch, recorded span, model, and, on a wide pane, the Claude Code version that wrote it under the title. Grouping is explicit—not guessed from similar folder names. In the grouping dialog, filter the source folders by path and use **Select all** to tick or clear every folder in view at once; it reads **Select all matching** while a filter is active, leaves folders the filter hides as they were, and skips folders another group already holds. **Ungroup** takes effect at once and offers **Undo** for 10 seconds, held open while the pointer or keyboard focus is on it, which restores the same group, folders, and workspace selection.
 
 ### Sidebar
 
