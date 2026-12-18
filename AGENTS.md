@@ -1,6 +1,6 @@
 # Agent Instructions
 
-Read and follow `CLAUDE.md` before working in this repository. It contains the shared architecture, security, toolchain, and validation requirements for every coding agent.
+Read and follow `CLAUDE.md` before working in this repository. It contains the shared architecture, security, toolchain, validation, and pull request requirements for every coding agent, including screenshots in the description of a pull request that changes the UI.
 
 ## Protect Installed App State
 
