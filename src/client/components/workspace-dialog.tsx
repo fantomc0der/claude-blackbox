@@ -1,9 +1,9 @@
-import { createSignal, For, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Catalog, WorkspaceGroup } from "../../shared/types";
 import { request } from "../lib/api";
 import { rememberFocus } from "../lib/dismissable";
-import { sourceFolders } from "../lib/workspaces";
+import { selectFolders, sourceFolders, type SourceFolder } from "../lib/workspaces";
 import { Icon } from "./icon";
 
 export function WorkspaceDialog(props: { catalog: Catalog; onClose: () => void; onSaved: () => void; onUngrouped: (group: WorkspaceGroup) => void; children: JSX.Element }) {
@@ -18,6 +18,10 @@ export function WorkspaceDialog(props: { catalog: Catalog; onClose: () => void; 
   const [filter, setFilter] = createSignal("");
   const sources = () => sourceFolders(props.catalog.workspaces, filter());
   const total = () => props.catalog.workspaces.reduce((count, workspace) => count + workspace.paths.length, 0);
+  // A folder another group already holds is listed but cannot be chosen, so select-all leaves it alone.
+  const claimed = (source: SourceFolder) => Boolean(source.group && source.group !== editing());
+  const selectable = createMemo(() => sources().filter(source => !claimed(source)).map(source => source.path));
+  const selectedInView = createMemo(() => { const chosen = new Set(paths()); return selectable().filter(path => chosen.has(path)).length; });
   onSettled(() => { dialog.showModal(); return () => restore(dialog); });
   const clearFilter = () => { setFilter(""); filterInput.focus(); };
   const reset = () => { setName(""); setPaths([]); setEditing(""); setError(""); setFilter(""); };
@@ -63,9 +67,12 @@ export function WorkspaceDialog(props: { catalog: Catalog; onClose: () => void; 
         }} />
         <Show when={filter()}><button type="button" class="icon-button tiny" aria-label="Clear folder filter" onClick={clearFilter}><Icon name="close" size={14} /></button></Show>
       </div>
-      <div class="source-options"><For each={sources()}>{source => <label class={['source-option', { disabled: Boolean(source.group && source.group !== editing()) }]}>
-        <input type="checkbox" disabled={Boolean(source.group && source.group !== editing())} checked={paths().includes(source.path)} onChange={event => setPaths(current => event.currentTarget.checked ? [...current, source.path] : current.filter(path => path !== source.path))} />
-        <Icon name="folder" /><span>{source.path || "Unknown source"}<Show when={source.group && source.group !== editing()}><small>Already grouped</small></Show></span>
+      <div class="source-options"><Show when={sources().length}><label class={['source-all', { disabled: !selectable().length }]}>
+        <input type="checkbox" disabled={!selectable().length} checked={selectable().length > 0 && selectedInView() === selectable().length} prop:indeterminate={selectedInView() > 0 && selectedInView() < selectable().length} onChange={event => { const select = event.currentTarget.checked; setPaths(current => selectFolders(current, selectable(), select)); }} />
+        <span>{filter().trim() ? "Select all matching" : "Select all"}</span>
+      </label></Show><For each={sources()}>{source => <label class={['source-option', { disabled: claimed(source) }]}>
+        <input type="checkbox" disabled={claimed(source)} checked={paths().includes(source.path)} onChange={event => setPaths(current => event.currentTarget.checked ? [...current, source.path] : current.filter(path => path !== source.path))} />
+        <Icon name="folder" /><span>{source.path || "Unknown source"}<Show when={claimed(source)}><small>Already grouped</small></Show></span>
       </label>}</For><Show when={!sources().length}><div class="source-empty" role="status"><span>{filter().trim() ? `No folders match “${filter().trim()}”.` : "No recorded folders yet."}</span><Show when={filter().trim()}><button type="button" class="text-button" onClick={clearFilter}>Clear filter</button></Show></div></Show></div>
       <Show when={error()}><p role="alert" class="error-text">{error()}</p></Show>
       <div class="dialog-footer"><span><Icon name="shield" size={14} /> A reversible, local-only view</span><Show when={editing()}><button type="button" class="text-button" onClick={reset}>Cancel edit</button></Show><button type="submit" class="primary-button" disabled={saving() || paths().length < 2 || !name().trim()}>{saving() ? "Saving…" : editing() ? "Save group" : "Create group"}<Icon name="arrow" size={16} /></button></div>

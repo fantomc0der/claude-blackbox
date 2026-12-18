@@ -51,7 +51,7 @@
   .source-option > svg, .dialog-footer > span, .shortcut-popover p,
   .replay-provenance, .replay-outline button, .replay-outline small, .inspector-note { color: var(--muted); }
   .nav-item, .breadcrumbs strong, .filter-popover > summary,
-  .filter-menu label, .session-title, .field-label { color: var(--text); }
+  .filter-menu label, .session-title, .field-label, .source-all { color: var(--text); }
   .nav-item:hover, .icon-button:hover, .filter-tab:hover, .session-row:hover { background: var(--light-hover); color: var(--text); }
   .nav-item.selected { color: var(--accent); background: var(--light-selected); border-color: var(--line); }
   .nav-item.selected .nav-count, .replay-tab.active { color: var(--accent); }
@@ -79,7 +79,7 @@
   .outline-dot.error { background: var(--danger); }
   .empty-icon, .dialog-symbol { background: var(--light-selected); border-color: var(--line); }
   .skeleton-row, .skeleton-event { background-image: linear-gradient(90deg, var(--light-inset), var(--raised), var(--light-inset)); }
-  .replay-find, .source-option, .replay-outline button { border-color: var(--line); }
+  .replay-find, .source-option, .source-all, .replay-outline button { border-color: var(--line); }
   .overview-file, .overview-prompt { border-color: var(--line); }
   .replay-find:focus-within, .source-path:hover, .replay-outline button:hover { color: var(--accent); }
   .timeline-marker > span { background: var(--line); }
