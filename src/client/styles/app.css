@@ -355,7 +355,8 @@
   .confirm-dialog { max-width: 460px; width: calc(100vw - 30px); border: 1px solid #424a3e; border-radius: 12px; padding: 24px; color: var(--text); background: #191d1f; box-shadow: 0 30px 130px #000b; }
   .confirm-dialog::backdrop { background: #050909b3; backdrop-filter: blur(5px); }
   .confirm-dialog[open] { animation: dialog-in .2s ease-out; }
-  .confirm-dialog h2 { font-size: 19px; font-weight: 550; letter-spacing: -.2px; margin: 0 0 12px; text-wrap: balance; }
+  /* The dialog opens inside the replay heading, whose title rule clamps an h2 to two lines. */
+  dialog.confirm-dialog h2 { display: block; overflow: visible; -webkit-line-clamp: none; font-size: 19px; font-weight: 550; letter-spacing: -.2px; line-height: 1.35; margin: 0 0 12px; text-wrap: balance; }
   .confirm-dialog p { margin: 8px 0 0; color: var(--muted); font-size: var(--text-control); }
   .confirm-dialog .confirm-subject { color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .confirm-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-top: 22px; }
