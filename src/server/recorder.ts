@@ -14,6 +14,7 @@ import { RecordingQueries, type SourceRow } from "./queries";
 
 const schema = `
   PRAGMA journal_mode = WAL;
+  PRAGMA secure_delete = ON;
   PRAGMA busy_timeout = 5000;
   PRAGMA foreign_keys = ON;
   CREATE TABLE IF NOT EXISTS sessions (
@@ -340,20 +341,19 @@ export class Recorder {
   /**
    * The row of a known recording whose file is gone and whose path inside its project folder is this new file's, moved
    * to the new path, or undefined when no such row exists. A candidate's file is confirmed gone with `stat()`, so a walk
-   * that could not read every directory still tells a move from a file it did not reach. Only a candidate whose prefix
-   * checkpoint the new file still passes is taken, and none when no checkpoint passes, so two copies of one session id
-   * in cloned folders cannot claim each other's row and an unrelated file cannot claim either. A recording kept since
-   * an earlier scan found its file gone stays a candidate for as long as it is kept, and its row holds the only copy
-   * of it, so the new file must pass its tail checkpoint as well: it then holds everything the row was read from. The
+   * that could not read every directory still tells a move from a file it did not reach. With its file gone, a
+   * candidate's row holds the only copy of its recording, whether an earlier scan already stamped it as kept or this
+   * one is the first to miss the file. So only a candidate the new file still holds in full is taken, by its size and
+   * both checkpoints, and none otherwise: two copies of one session id in cloned folders cannot claim each other's
+   * row, an unrelated file cannot claim either, and a file moved and rewritten at once is indexed as a new recording
+   * beside the kept one instead of replacing it. A kept recording stays a candidate for as long as it is kept. The
    * new `identity` is stored with the path because a move across volumes changes it without changing a byte.
    */
   private async relocated(path: string, size: number, identity: string, displaced: Map<string, SourceRow[]>, known: Map<string, SourceRow>): Promise<SourceRow | undefined> {
     let row: SourceRow | undefined;
     for (const candidate of displaced.get(this.projectPath(path)) ?? []) {
       if (!known.has(candidate.source) || !await stat(candidate.source).then(() => false, error => object(error).code === "ENOENT")) continue;
-      const passes = candidate.missing_since ? await this.holds(path, size, candidate)
-        : candidate.size <= size && candidate.fingerprint === await this.fingerprint(path, candidate.size);
-      if (passes) { row = candidate; break; }
+      if (await this.holds(path, size, candidate)) { row = candidate; break; }
     }
     if (!row) return undefined;
     known.delete(row.source);
@@ -425,9 +425,10 @@ export class Recorder {
     const version = this.db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version;
     const pending = migrations.filter(migration => version < migration.version);
     if (pending.length) this.reportProgress({ phase: "upgrading", checked: 0, total: 0 });
-    // A recording marked for re-reading whose file is already gone will never be read again, so it is stamped as kept
-    // before the steps run, which then fill it where it is like any other kept recording.
-    if (pending.length) await this.keepMissing(this.db.query<SourceRow, []>("SELECT * FROM sessions WHERE mtime=0 AND missing_since=''").all());
+    // A recording whose file is already gone will never be read again, so it is stamped as kept before the steps run,
+    // which then fill it where it is like any other kept recording. Left for the end of the scan, it would be marked
+    // for re-reading by one step, skipped by the steps after it, and then kept without what they fill.
+    if (pending.length) await this.keepMissing(this.db.query<SourceRow, []>("SELECT * FROM sessions WHERE missing_since=''").all());
     for (const [index, migration] of pending.entries()) {
       const advance = () => this.db.exec(`PRAGMA user_version=${migration.version}`);
       if ("each" in migration) {
@@ -483,10 +484,11 @@ export class Recorder {
         const id = previous?.id || this.freshId(path);
         // A move keeps the file's bytes, so a moved recording of the same size is intact where a rewrite is suspected
         // otherwise; its checkpoints still decide. A returned file was just shown to hold the kept records, so it is
-        // read on from the cursor, and from the start only when the row was marked for re-reading.
-        const reset = previous && (indexed && returned ? !previous.identity
-          : (moved ? info.size < previous.size : info.size <= previous.size) || previous.identity !== identity ||
-            previous.fingerprint !== await this.fingerprint(path, previous.size) || previous.tailprint !== await this.fingerprint(path, previous.size, true));
+        // read on from the cursor and never from the start, even when the row was marked for re-reading: starting
+        // over deletes the kept records first, and a read that then fails would leave the only copy of them short.
+        // This read clears the mark, and the row is re-read like any other the next time something marks it.
+        const reset = previous && !returned && ((moved ? info.size < previous.size : info.size <= previous.size) || previous.identity !== identity ||
+          previous.fingerprint !== await this.fingerprint(path, previous.size) || previous.tailprint !== await this.fingerprint(path, previous.size, true));
         if (!previous) this.db.query("INSERT INTO sessions(id, session_id, source, agent) VALUES (?, ?, ?, ?)")
           .run(id, basename(path, ".jsonl"), path, Number(path.includes(`${sep}subagents${sep}`) || basename(path).startsWith("agent-")));
         if (reset) this.db.transaction(() => {
@@ -571,6 +573,8 @@ export class Recorder {
         // plain one, what the record adds to the recording's row is read under one guard, and a batch the index
         // refuses is written again one record at a time, so only the record at fault is stored without what was
         // derived from it. Each is counted once in `degraded`, and every record still takes its sequence number.
+        // The bare write is the last resort and is not guarded: a record the index refuses even bare stops its file,
+        // which is reported as unreadable.
         const degraded = new Set<number>();
         const writeBare = (event: ReplayEvent) => this.db.query(`INSERT OR IGNORE INTO events(event_id,session_id,sequence,offset,category,type,error,tools,raw,text,role,timestamp,cwd)
           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(event.id, id, event.sequence, event.offset, event.category, event.type, Number(event.error),

@@ -17,7 +17,8 @@ export function getToolInput(block: ContentBlock): Record<string, unknown> {
 export function contentToText(content: ContentBlock["content"]): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
-  return content.map(blockToText).filter(Boolean).join("\n");
+  // Recorded content is not always a list of blocks: an entry may be a string, or nothing a block can be read from.
+  return content.map((entry: unknown) => typeof entry === "string" ? entry : isRecord(entry) ? blockToText(entry as ContentBlock) : "").filter(Boolean).join("\n");
 }
 
 export function blockToText(block: ContentBlock): string {
@@ -36,7 +37,7 @@ export function formatEventTime(timestamp: string): string {
 }
 
 export function toolTitle(name?: string): string {
-  if (!name) return "Tool";
+  if (!name || typeof name !== "string") return "Tool";
   return name.startsWith("mcp__") ? name.slice(5).split("__").filter(Boolean).join(" · ") || name : name;
 }
 
@@ -184,7 +185,7 @@ export function isImageBlock(block: ContentBlock): boolean {
 }
 
 export function contentImages(content: ContentBlock["content"]): ContentBlock[] {
-  return Array.isArray(content) ? content.filter(isImageBlock) : [];
+  return Array.isArray(content) ? content.filter(entry => isRecord(entry) && isImageBlock(entry)) : [];
 }
 
 export function resultImages(result?: ContentBlock): ContentBlock[] {
@@ -202,7 +203,7 @@ export interface ImageMeta {
 }
 
 export function imageMediaType(source?: ContentBlock["source"]): string {
-  const mediaType = source?.media_type?.toLowerCase().split(";")[0]?.trim() ?? "";
+  const mediaType = typeof source?.media_type === "string" ? source.media_type.toLowerCase().split(";")[0]?.trim() ?? "" : "";
   return mediaType === "image/jpg" || mediaType === "image/pjpeg" ? "image/jpeg" : mediaType;
 }
 
@@ -217,7 +218,7 @@ export function imageMeta(source?: ContentBlock["source"]): ImageMeta {
 }
 
 export function safeDataImage(source?: ContentBlock["source"]): string | undefined {
-  if (!source || source.type !== "base64" || !source.data) return undefined;
+  if (!source || source.type !== "base64" || typeof source.data !== "string" || !source.data) return undefined;
   const mediaType = imageMediaType(source);
   if (!/^image\/(png|gif|jpeg|webp|avif|bmp)$/.test(mediaType)) return undefined;
   if (!/^[a-z0-9+/=\s]+$/i.test(source.data)) return undefined;

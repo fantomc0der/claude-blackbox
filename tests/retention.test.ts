@@ -1,5 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { appendFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Recorder } from "../src/server/recorder";
@@ -210,7 +210,7 @@ test("an interrupted scan stamps nothing", async () => {
   expect(all(reopened).map(item => item.missingSince !== "").sort()).toEqual([false, false, true]);
 });
 
-test("removing a kept session removes its kept subagent recordings, leaves the ones on disk, and forgets every trace", async () => {
+test("removing a kept session removes its kept subagent recordings, leaves the ones on disk, and leaves no row behind", async () => {
   const setup = await fixture();
   const file = await setup.write("session-a", [record("Remove the Fennick session"), request("fennick-reply")]);
   const agents = join(setup.project, "session-a", "subagents");
@@ -242,6 +242,29 @@ test("removing a kept session removes its kept subagent recordings, leaves the o
   await recorder.scan();
   expect(all(recorder).map(item => item.id)).toEqual([second.id]);
   expect(() => recorder.queries.remove(parent.id)).toThrow("Session not found");
+});
+
+test("removing a kept recording erases its text from the index files, not only from the tables", async () => {
+  const setup = await fixture();
+  const secret = "Zephyrquill";
+  const file = await setup.write("session-a", Array.from({ length: 40 }, (_, index) => index % 2 ? request(`${secret}-reply-${index}`) : record(`${secret} prompt ${index} ` + "s".repeat(200))));
+  await setup.write("session-b", Array.from({ length: 40 }, (_, index) => record(`Another prompt ${index} ` + "o".repeat(200), { sessionId: "session-b" })));
+  const recorder = await setup.open();
+  const id = recorder.queries.list(new URLSearchParams({ q: secret })).items[0].id;
+  await rm(file);
+  await recorder.scan();
+  const stored = async () => {
+    let found = 0;
+    for (const name of await readdir(join(setup.root, "state"))) found += (await readFile(join(setup.root, "state", name))).toString("latin1").toLowerCase().split(secret.toLowerCase()).length - 1;
+    return found;
+  };
+  expect(await stored()).toBeGreaterThan(0);
+  recorder.queries.remove(id);
+  expect(await stored()).toBe(0);
+  // The other recording is untouched and still found.
+  expect(recorder.queries.list(new URLSearchParams({ q: "Another" })).total).toBe(1);
+  await recorder.close();
+  expect(await stored()).toBe(0);
 });
 
 test("a kept subagent recording follows its session when Claude Code moves the session to another project folder", async () => {
@@ -329,6 +352,69 @@ test("a version 19 index keeps the recordings whose files vanished before it was
   expect(after.queries.getSession(ids["session-a"])).toMatchObject({ bookmarked: true, eventCount: 2, title: "Swept before the upgrade" });
   expect(after.queries.getSession(ids["session-b"])).toMatchObject({ eventCount: 1, title: "Marked for re-reading, then swept" });
   expect(["session-a", "session-b", "session-c"].map(name => after.queries.getSession(ids[name])!.missingSince !== "")).toEqual([true, true, false]);
+});
+
+test("an index from before version 15 keeps the recordings whose files are gone and still fills them in place", async () => {
+  const setup = await fixture();
+  const file = await setup.write("session-a", [record("Swept before a long upgrade", { version: "2.1.349" }), request("swept-reply"), { type: "session-owner", sessionId: "session-a", via: "login" }]);
+  await setup.write("session-b", [record("Still on disk", { sessionId: "session-b" })]);
+  const before = await setup.open();
+  const id = before.queries.list(new URLSearchParams({ q: "Swept" })).items[0].id;
+  // What a version 14 build left: the record type counted as unrecognized, and no version read from the records.
+  before.db.query("INSERT INTO session_facets(session_id,kind,value) VALUES (?,'unrecognized','type:session-owner')").run(id);
+  before.db.query("UPDATE sessions SET unrecognized=1, version='' WHERE id=?").run(id);
+  before.db.query("DELETE FROM session_facets WHERE session_id=? AND kind='version'").run(id);
+  before.db.exec("PRAGMA user_version=14");
+  mark(before, id);
+  await before.close();
+  await rm(file);
+  const after = await setup.open();
+  // Version 15 marks every recording for re-reading. This one cannot be read again, so the later steps fill it where
+  // it is instead of leaving it to a re-read that never comes.
+  expect(after.db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version).toBe(20);
+  expect(after.queries.getSession(id)).toMatchObject({ title: "Swept before a long upgrade", eventCount: 3, unrecognizedCount: 0, version: "2.1.349" });
+  expect(after.queries.getSession(id)!.missingSince).not.toBe("");
+  expect([stored(after, id), marked(after, id)]).toEqual([3, 3]);
+  expect((await after.queries.catalog())).toMatchObject({ unrecognizedRecords: 0, unrecognizedKinds: [], keptRecordings: 1, versions: ["2.1.349"] });
+});
+
+test("a recording marked for re-reading whose file is gone is kept as it is, and its file returning never wipes the kept records", async () => {
+  const setup = await fixture();
+  const file = await setup.write("session-a", [record("Marked, then swept " + "m".repeat(300)), request("marked-reply")]);
+  const recorder = await setup.open();
+  const id = all(recorder)[0].id;
+  const bytes = await readFile(file);
+  mark(recorder, id);
+  // What a rate change or an interrupted import leaves, with no upgrade step pending.
+  recorder.db.query("UPDATE sessions SET mtime=0, identity='' WHERE id=?").run(id);
+  await rm(file);
+  await recorder.scan();
+  expect(recorder.queries.getSession(id)).toMatchObject({ eventCount: 2, title: expect.stringContaining("Marked, then swept") });
+  expect(recorder.queries.getSession(id)!.missingSince).not.toBe("");
+  expect([stored(recorder, id), marked(recorder, id)]).toEqual([2, 2]);
+  expect(await recorder.scan()).toEqual([]);
+  // The file returns holding the kept records and one more. The kept records are not deleted to be read again: the
+  // read goes on from where the last one ended, and the mark is cleared.
+  await writeFile(file, Buffer.concat([bytes, Buffer.from(JSON.stringify(record("Appended after the return")) + "\n")]));
+  await recorder.scan();
+  expect(recorder.queries.getSession(id)).toMatchObject({ eventCount: 3, missingSince: "" });
+  expect([stored(recorder, id), marked(recorder, id)]).toEqual([3, 2]);
+  expect(recorder.db.query<{ mtime: number; identity: string }, [string]>("SELECT mtime, identity FROM sessions WHERE id=?").get(id)).toMatchObject({ mtime: expect.any(Number), identity: expect.stringMatching(/./) });
+  expect(recorder.db.query<{ mtime: number }, [string]>("SELECT mtime FROM sessions WHERE id=?").get(id)!.mtime).not.toBe(0);
+  expect(await recorder.scan()).toEqual([]);
+});
+
+test("a recording that holds no record is dropped with its file, since there is nothing to keep", async () => {
+  const setup = await fixture();
+  const empty = join(setup.project, "session-a.jsonl");
+  await writeFile(empty, "{ not a record\n");
+  await setup.write("session-b", [record("Holds a record", { sessionId: "session-b" })]);
+  const recorder = await setup.open();
+  expect(all(recorder).map(item => item.eventCount).sort()).toEqual([0, 1]);
+  await rm(empty);
+  await recorder.scan();
+  expect(all(recorder).map(item => [item.title, item.missingSince])).toEqual([["Holds a record", ""]]);
+  expect((await recorder.queries.catalog())).toMatchObject({ sessions: 1, keptRecordings: 0, warnings: 0 });
 });
 
 test("the remove route takes a kept recording only, under the same checks as every mutation", async () => {

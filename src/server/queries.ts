@@ -238,12 +238,18 @@ export class RecordingQueries {
     if (!row.missing_since) throw new Error("This recording's file is on disk, so Blackbox would index it again.");
     const agents = this.subagentRows(id);
     const removed = [id, ...agents.filter(agent => agent.missing_since).map(agent => agent.id)];
+    // A recording may be removed for what it holds. The connection's `secure_delete` pragma overwrites its rows and
+    // the pages they free, the full-text index is told to do the same for its terms, and the write-ahead log, which
+    // still holds the pages as they were, is folded into the database file and emptied.
     this.db.transaction(() => {
+      this.db.query("INSERT INTO event_fts(event_fts, rank) VALUES('secure-delete', 1)").run();
       for (const session of removed) {
         this.db.query("DELETE FROM bookmarks WHERE session_id=?").run(session);
         this.db.query("DELETE FROM sessions WHERE id=?").run(session);
       }
+      this.db.query("INSERT INTO event_fts(event_fts, rank) VALUES('secure-delete', 0)").run();
     })();
+    this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
     this.forget(removed);
     this.index.emit(removed);
     return { removed, remaining: agents.length + 1 - removed.length };

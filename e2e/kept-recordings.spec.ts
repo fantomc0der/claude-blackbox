@@ -133,3 +133,45 @@ test("the banner says what was left out, what is stored plainly, and which file 
     forgetKept();
   }
 });
+
+test("records of shapes nobody expected each render a card, and none takes the replay down", async ({ page }) => {
+  const file = join(folder, "odd-shapes.jsonl");
+  let nested: unknown = "Wrenfield";
+  for (let depth = 0; depth < 20_000; depth++) nested = { inner: nested };
+  const odd = (sequence: number, type: string, content: unknown, extra: Record<string, unknown> = {}) => ({ ...record("odd-shapes", "", sequence), type, message: { role: type, content, model: "claude-sonnet-4-5" }, ...extra });
+  await writeFile(file, lines([
+    record("odd-shapes", "Wrenfield odd shape verification", 0),
+    odd(1, "assistant", [{ type: "text", text: 5 }, { type: "text", text: { nested: "text" } }]),
+    odd(2, "user", "Wrenfield prompt with a timestamp no date holds", { timestamp: 1_758_369_600_000_000_000 }),
+    { type: "cost-state", sessionId: "odd-shapes", totalCostUSD: 1.27, startTime: 1_758_369_600_000_000_000 },
+    odd(4, "assistant", [{ type: "tool_use", id: "odd-tool", name: 7, input: "not an object" }]),
+    odd(5, "user", [{ type: "tool_result", tool_use_id: "odd-tool", is_error: true, content: [null, 5, { type: "text", text: "Wrenfield result text" }, { type: "image", source: 5 }] }]),
+    odd(6, "assistant", [{ type: "thinking", thinking: { odd: true } }, { type: "thinking", thinking: 5, text: ["list"] }]),
+    odd(7, "user", [{ type: "image", source: 5 }, { type: "image", source: { type: "base64", data: 7, media_type: 9 } }, { type: 9 }, null, 5]),
+    { type: "future-shape", sessionId: "odd-shapes", uuid: "odd-shapes-deep", timestamp: "2026-01-01T00:00:01Z", nested },
+    record("odd-shapes", "The Wrenfield closing reply is still readable.", 9),
+  ]));
+  try {
+    await recorder.scan();
+    const session = (await (await page.request.get("/api/sessions?q=Wrenfield")).json()).items[0];
+    expect(session.eventCount).toBe(10);
+    await page.goto(`/?session=${session.id}&replayKind=all`);
+    await expect(page.locator(".replay-event")).toHaveCount(10);
+    await expect(page.locator(".replay-event").last()).toContainText("The Wrenfield closing reply is still readable.");
+    // The result's text shows on its own card and on the card of the call it answers.
+    await expect(page.locator(".replay-event", { hasText: "Wrenfield result text" }).first()).toBeVisible();
+    // Every view of the recording answers, and nothing reached the page's last-resort error screen.
+    for (const view of ["Conversation", "Tools", "Errors", "All events"]) {
+      await page.getByRole("button", { name: view, exact: true }).click();
+      await expect(page.locator(".replay-panel-heading h2")).toHaveText("Wrenfield odd shape verification");
+      await expect(page.locator(".fatal-error")).toHaveCount(0);
+    }
+    await expect(page.locator(".replay-event")).toHaveCount(10);
+    for (const index of [1, 4, 5, 6, 7, 8]) await page.locator(".replay-event").nth(index).locator(".replay-raw > summary").click();
+    await expect(page.locator(".fatal-error")).toHaveCount(0);
+  } finally {
+    await rm(file, { force: true });
+    await recorder.scan();
+    forgetKept();
+  }
+});

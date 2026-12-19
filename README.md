@@ -67,7 +67,7 @@ Press `Ctrl/⌘ K` or `/` to search and `?` for every shortcut. The [library gui
 - Markdown is sanitized. Scripts, arbitrary styling, and remote images are blocked. Supported embedded bitmap attachments require an explicit reveal action.
 - The derived SQLite index contains searchable transcript content and raw records. **It is sensitive, unencrypted local data**, not a redacted or encrypted vault. Protect it with the same care as your Claude directory. Windows permissions follow the parent directory's ACL; newly created Unix state directories request mode `0700`.
 - Default state: `~/.cache/claude-blackbox/<source-directory-hash>/index.sqlite`. A custom state directory must be outside the Claude data directory, including through directory links.
-- Blackbox keeps its copy of a recording after the file is deleted, including when Claude Code's own retention cleanup deletes it. To remove one, open it and choose **Remove from Blackbox**.
+- Blackbox keeps its copy of a recording after the file is deleted, including when Claude Code's own retention cleanup deletes it. To remove one, open it and choose **Remove from Blackbox**, which overwrites its rows in the index instead of only unlinking them.
 - To reset, stop the server and remove only its chosen state directory. The next start rebuilds the index from the recordings still on disk. This also removes its bookmarks, its workspace groups, and every kept recording whose file is gone; your source recordings remain untouched.
 
 ## Documentation

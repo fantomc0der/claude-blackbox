@@ -180,6 +180,39 @@ test("a database error is no verdict on a record: the file is left for the next 
   expect((await recorder.queries.catalog()).warnings).toBe(0);
 });
 
+test("a database error during the one-at-a-time retry abandons the file, and the next scan stores every record once", async () => {
+  const setup = await fixture();
+  const recorder = await setup.open();
+  await setup.write([record("Retry prompt"), request("first-reply"), request("refused-reply"), request("third-reply"), record("Closing prompt")]);
+  const original = usage.readUsage;
+  const refusing = spyOn(usage, "readUsage").mockImplementation((raw, ...rest) => { if (raw.requestId === "refused-reply") throw new TypeError("synthetic fault"); return original(raw, ...rest); });
+  const busy = () => Object.assign(new Error("database is locked"), { name: "SQLiteError", code: "SQLITE_BUSY" });
+  const transaction = recorder.db.transaction.bind(recorder.db);
+  // The batch fails on the refused record, so its records are written one at a time, and the database is busy when
+  // the fourth one's turn comes.
+  const failing = spyOn(recorder.db, "transaction").mockImplementation(((work: (...values: unknown[]) => unknown) => {
+    const run = transaction(work);
+    return ((...values: unknown[]) => { const events = values[0]; if (Array.isArray(events) && events.length === 1 && events[0].sequence === 3) throw busy(); return run(...values); }) as typeof run;
+  }) as typeof recorder.db.transaction);
+  const warned = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    await recorder.scan();
+    // The file is abandoned as unreadable for this scan: nothing is counted as stored plainly, and the cursor stays.
+    const [abandoned] = recorder.queries.list(new URLSearchParams()).items;
+    expect(abandoned).toMatchObject({ eventCount: 0, degradedCount: 0 });
+    expect(await recorder.queries.catalog()).toMatchObject({ unreadableSources: 1, degradedRecords: 0 });
+    failing.mockRestore();
+    await recorder.scan();
+  } finally { failing.mockRestore(); refusing.mockRestore(); warned.mockRestore(); }
+  const [session] = recorder.queries.list(new URLSearchParams()).items;
+  // The records the first scan had already written are not written twice, and the refused one counts once.
+  expect(session).toMatchObject({ eventCount: 5, messageCount: 5, degradedCount: 1, title: "Retry prompt" });
+  expect(session.usage.requests).toBe(2);
+  expect(recorder.db.query<{ sequence: number }, [string]>("SELECT sequence FROM events WHERE session_id=? ORDER BY sequence").all(session.id).map(event => event.sequence)).toEqual([0, 1, 2, 3, 4]);
+  expect(await recorder.queries.catalog()).toMatchObject({ unreadableSources: 0, degradedRecords: 1, warnings: 1 });
+  expect(await recorder.scan()).toEqual([]);
+});
+
 test("a record of an unexpected shape appended to an indexed recording leaves what was indexed in place through a re-read", async () => {
   const setup = await fixture();
   await setup.write([record("Indexed before the odd record"), request("first-reply")]);

@@ -225,15 +225,16 @@ export const migrations: readonly Migration[] = [
     version: 20,
     each: db => {
       const kinds = JSON.stringify(version20Types.map(type => `type:${type}`));
-      const stale = db.query<{ value: string }, [string, string]>("SELECT value FROM session_facets WHERE session_id=?1 AND kind='unrecognized' AND value IN (SELECT value FROM json_each(?2))");
-      const records = db.query<{ count: number }, [string, string]>("SELECT count(*) AS count FROM events WHERE session_id=? AND type=?");
+      const stale = "SELECT value FROM session_facets WHERE session_id=?1 AND kind='unrecognized' AND value IN (SELECT value FROM json_each(?2))";
+      const listed = db.query<{ value: string }, [string, string]>(`${stale} LIMIT 1`);
+      // One pass over the recording's events counts the records of every type its facets still name.
+      const records = db.query<{ count: number }, [string, string]>(`SELECT count(*) AS count FROM events WHERE session_id=?1 AND type IN (SELECT substr(value,6) FROM (${stale}))`);
       const lower = db.query("UPDATE sessions SET unrecognized=max(0,unrecognized-?) WHERE id=?");
-      const drop = db.query("DELETE FROM session_facets WHERE session_id=? AND kind='unrecognized' AND value=?");
+      const drop = db.query(`DELETE FROM session_facets WHERE session_id=?1 AND kind='unrecognized' AND value IN (SELECT value FROM json_each(?2))`);
       return ({ id }) => {
-        for (const { value } of stale.all(id, kinds)) {
-          lower.run(records.get(id, value.slice("type:".length))!.count, id);
-          drop.run(id, value);
-        }
+        if (!listed.get(id, kinds)) return;
+        lower.run(records.get(id, kinds)!.count, id);
+        drop.run(id, kinds);
       };
     },
   },
