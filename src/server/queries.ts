@@ -240,15 +240,21 @@ export class RecordingQueries {
     const removed = [id, ...agents.filter(agent => agent.missing_since).map(agent => agent.id)];
     // A recording may be removed for what it holds. The connection's `secure_delete` pragma overwrites its rows and
     // the pages they free, the full-text index is told to do the same for its terms, and the write-ahead log, which
-    // still holds the pages as they were, is folded into the database file and emptied.
-    this.db.transaction(() => {
-      this.db.query("INSERT INTO event_fts(event_fts, rank) VALUES('secure-delete', 1)").run();
-      for (const session of removed) {
-        this.db.query("DELETE FROM bookmarks WHERE session_id=?").run(session);
-        this.db.query("DELETE FROM sessions WHERE id=?").run(session);
-      }
-      this.db.query("INSERT INTO event_fts(event_fts, rank) VALUES('secure-delete', 0)").run();
-    })();
+    // still holds the pages as they were, is folded into the database file and emptied. The full-text option needs
+    // SQLite 3.42, and on macOS Bun uses the system's library, which can be older: there the recording is removed
+    // all the same, and its terms leave the full-text index as later writes merge its segments.
+    const erase = (on: number) => { try { this.db.query("INSERT INTO event_fts(event_fts, rank) VALUES('secure-delete', ?)").run(on); return true; } catch { return false; } };
+    const erasing = erase(1);
+    try {
+      this.db.transaction(() => {
+        for (const session of removed) {
+          this.db.query("DELETE FROM bookmarks WHERE session_id=?").run(session);
+          this.db.query("DELETE FROM sessions WHERE id=?").run(session);
+        }
+      })();
+    } finally { if (erasing) erase(0); }
+    // With another connection reading the index the log cannot be emptied now; the next checkpoint or a clean close
+    // does it, so a busy result is not an error.
     this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
     this.forget(removed);
     this.index.emit(removed);

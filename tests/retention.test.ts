@@ -267,6 +267,24 @@ test("removing a kept recording erases its text from the index files, not only f
   expect(await stored()).toBe(0);
 });
 
+test("a full-text index that cannot overwrite what it deletes still lets a kept recording be removed", async () => {
+  const setup = await fixture();
+  const file = await setup.write("session-a", [record("Removed on an older SQLite"), request("older-reply")]);
+  const recorder = await setup.open();
+  const id = all(recorder)[0].id;
+  await rm(file);
+  await recorder.scan();
+  // What a SQLite before 3.42 answers to the option it does not know.
+  const query = recorder.db.query.bind(recorder.db);
+  const refusing = spyOn(recorder.db, "query").mockImplementation(((sql: string) => {
+    if (sql.includes("secure-delete")) throw Object.assign(new Error("SQL logic error"), { name: "SQLiteError", code: "SQLITE_ERROR" });
+    return query(sql);
+  }) as typeof recorder.db.query);
+  try { expect(recorder.queries.remove(id)).toEqual({ removed: [id], remaining: 0 }); } finally { refusing.mockRestore(); }
+  expect(recorder.queries.getSession(id)).toBeNull();
+  expect(recorder.queries.list(new URLSearchParams({ q: "Removed" })).total).toBe(0);
+});
+
 test("a kept subagent recording follows its session when Claude Code moves the session to another project folder", async () => {
   const setup = await fixture();
   const file = await setup.write("session-a", [record("Move with a swept subagent"), request("move-reply")]);
@@ -378,7 +396,7 @@ test("an index from before version 15 keeps the recordings whose files are gone 
   expect((await after.queries.catalog())).toMatchObject({ unrecognizedRecords: 0, unrecognizedKinds: [], keptRecordings: 1, versions: ["2.1.349"] });
 });
 
-test("a recording marked for re-reading whose file is gone is kept as it is, and its file returning never wipes the kept records", async () => {
+test("a recording marked for re-reading whose file is gone is kept as it is, and is re-read only once its file is back on disk", async () => {
   const setup = await fixture();
   const file = await setup.write("session-a", [record("Marked, then swept " + "m".repeat(300)), request("marked-reply")]);
   const recorder = await setup.open();
@@ -393,13 +411,17 @@ test("a recording marked for re-reading whose file is gone is kept as it is, and
   expect(recorder.queries.getSession(id)!.missingSince).not.toBe("");
   expect([stored(recorder, id), marked(recorder, id)]).toEqual([2, 2]);
   expect(await recorder.scan()).toEqual([]);
-  // The file returns holding the kept records and one more. The kept records are not deleted to be read again: the
-  // read goes on from where the last one ended, and the mark is cleared.
+  // The file returns holding the kept records and one more. The scan that finds it does not delete the kept records
+  // to read them again: it reads on from where the last read ended and leaves the mark for the next scan.
   await writeFile(file, Buffer.concat([bytes, Buffer.from(JSON.stringify(record("Appended after the return")) + "\n")]));
   await recorder.scan();
   expect(recorder.queries.getSession(id)).toMatchObject({ eventCount: 3, missingSince: "" });
   expect([stored(recorder, id), marked(recorder, id)]).toEqual([3, 2]);
-  expect(recorder.db.query<{ mtime: number; identity: string }, [string]>("SELECT mtime, identity FROM sessions WHERE id=?").get(id)).toMatchObject({ mtime: expect.any(Number), identity: expect.stringMatching(/./) });
+  expect(recorder.db.query<{ mtime: number; identity: string }, [string]>("SELECT mtime, identity FROM sessions WHERE id=?").get(id)).toEqual({ mtime: 0, identity: "" });
+  // The row is now an ordinary marked recording whose file is on disk, and the next scan re-reads it in full.
+  await recorder.scan();
+  expect(recorder.queries.getSession(id)).toMatchObject({ eventCount: 3, missingSince: "" });
+  expect([stored(recorder, id), marked(recorder, id)]).toEqual([3, 0]);
   expect(recorder.db.query<{ mtime: number }, [string]>("SELECT mtime FROM sessions WHERE id=?").get(id)!.mtime).not.toBe(0);
   expect(await recorder.scan()).toEqual([]);
 });

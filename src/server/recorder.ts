@@ -486,7 +486,8 @@ export class Recorder {
         // otherwise; its checkpoints still decide. A returned file was just shown to hold the kept records, so it is
         // read on from the cursor and never from the start, even when the row was marked for re-reading: starting
         // over deletes the kept records first, and a read that then fails would leave the only copy of them short.
-        // This read clears the mark, and the row is re-read like any other the next time something marks it.
+        // The mark is written back once this read ends, so the next scan re-reads the row as it does any marked
+        // recording whose file is on disk.
         const reset = previous && !returned && ((moved ? info.size < previous.size : info.size <= previous.size) || previous.identity !== identity ||
           previous.fingerprint !== await this.fingerprint(path, previous.size) || previous.tailprint !== await this.fingerprint(path, previous.size, true));
         if (!previous) this.db.query("INSERT INTO sessions(id, session_id, source, agent) VALUES (?, ?, ?, ?)")
@@ -642,6 +643,7 @@ export class Recorder {
           row.events, row.messages, row.tools, row.errors, row.edits, info.size, info.mtimeMs, row.cursor,
           await this.fingerprint(path, info.size), row.warnings, row.named, row.session_id, identity, await this.fingerprint(path, info.size, true),
           row.turns, row.active_ms, row.version, row.unrecognized, row.api_errors, row.decisions, row.degraded + degraded.size, id);
+        if (returned && !previous!.identity) this.db.query("UPDATE sessions SET mtime=0, identity='' WHERE id=?").run(id);
         // The recordings read most recently are the ones a live session keeps appending to.
         if (this.transcripts.size >= 32) this.transcripts.delete(this.transcripts.keys().next().value!);
         this.transcripts.set(id, { cursor: row.cursor, texts: transcript });
