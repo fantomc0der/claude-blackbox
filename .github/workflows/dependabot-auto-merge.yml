@@ -80,9 +80,8 @@ jobs:
           # other open pull requests unable to merge until main is merged into
           # them. The update is pinned to the head that was just checked.
           bring_up_to_date() {
-            local pr=$1 sha=$2 advice=$3 behind
+            local pr=$1 sha=$2 behind=$3 advice=$4 state
 
-            behind=$(gh api "repos/$REPO/compare/main...$sha" --jq '.behind_by')
             if [ "$behind" -eq 0 ]; then
               echo "#$pr: up to date with main."
               return 0
@@ -90,6 +89,10 @@ jobs:
             if act gh api -X PUT "repos/$REPO/pulls/$pr/update-branch" \
               -f expected_head_sha="$sha" --silent; then
               echo "::notice::${note}Updated #$pr, which was $behind commit(s) behind main."
+            elif state=$(gh api "repos/$REPO/pulls/$pr" --jq '.state') && [ "$state" != "open" ]; then
+              # Auto-merge can land between the read and the update, and a
+              # pull request that is no longer open needs nothing.
+              echo "#$pr: merged or closed while it was being swept."
             else
               echo "::error::Could not update #$pr with main. It may conflict; $advice"
               return 1
@@ -97,7 +100,7 @@ jobs:
           }
 
           sweep_pr() {
-            local pr=$1 info sha ours commits current foreign messages entries types
+            local pr=$1 info sha ours commits current foreign messages entries types behind
 
             info=$(gh api "repos/$REPO/pulls/$pr")
             sha=$(jq -r '.head.sha' <<<"$info")
@@ -155,22 +158,31 @@ jobs:
               return 0
             fi
 
+            # Read before the merge call below, which can move main itself.
+            behind=$(gh api "repos/$REPO/compare/main...$sha" --jq '.behind_by')
+
             # The ruleset on main decides when the merge happens: auto-merge
-            # waits for the required checks and an up-to-date branch.
+            # waits for the required checks and an up-to-date branch. A pull
+            # request that already has both is not armed by `gh pr merge
+            # --auto`, it is merged on the spot, so there is nothing more to
+            # do for it.
             if [ "$(jq -r '.auto_merge != null' <<<"$info")" != "true" ]; then
-              if act gh pr merge "$pr" --repo "$REPO" --squash --auto --match-head-commit "$sha"; then
-                echo "::notice::${note}Enabled squash auto-merge for #$pr."
-              else
+              if ! act gh pr merge "$pr" --repo "$REPO" --squash --auto --match-head-commit "$sha"; then
                 echo "::error::Could not enable auto-merge for #$pr."
                 return 1
               fi
+              if [ "$(gh api "repos/$REPO/pulls/$pr" --jq '.merged')" = "true" ]; then
+                echo "::notice::Merged #$pr, which already met every requirement of main."
+                return 0
+              fi
+              echo "::notice::${note}Enabled squash auto-merge for #$pr."
             fi
 
             # Dependabot only rebases on its weekly run or on a conflict, and
             # does not reliably answer `@dependabot rebase`, so the branch is
             # updated here. A lockfile that merges cleanly but wrongly fails
             # `cargo test --locked` in CI.
-            bring_up_to_date "$pr" "$sha" \
+            bring_up_to_date "$pr" "$sha" "$behind" \
               "Dependabot rebases a conflicting pull request it still owns, and \`@dependabot recreate\` rebuilds one it does not."
           }
 
@@ -183,7 +195,7 @@ jobs:
           # lockfile that merges cleanly but wrongly fails
           # `bun install --frozen-lockfile` in CI.
           sweep_maintenance_pr() {
-            local pr=$1 info sha ours
+            local pr=$1 info sha ours behind
 
             info=$(gh api "repos/$REPO/pulls/$pr")
             sha=$(jq -r '.head.sha' <<<"$info")
@@ -201,7 +213,8 @@ jobs:
               return 0
             fi
 
-            bring_up_to_date "$pr" "$sha" \
+            behind=$(gh api "repos/$REPO/compare/main...$sha" --jq '.behind_by')
+            bring_up_to_date "$pr" "$sha" "$behind" \
               "closing it lets the next Dependency Maintenance run rebuild it from current main."
           }
 
