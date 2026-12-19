@@ -669,6 +669,9 @@ export class Recorder {
       }
     }
     if (!interrupted) changed.push(...await this.keepMissing(known.values()));
+    // Files are found in whatever order the directories list them, so the ids are sorted: the same conflicts then
+    // compare equal from one scan to the next, and the catalog lists them in one order.
+    conflicts.sort();
     const conflicted = conflicts.length !== this.keptConflicts.length || conflicts.some((id, index) => id !== this.keptConflicts[index]);
     this.keptConflicts = conflicts;
     const firstIndex = !this.indexedAt;
