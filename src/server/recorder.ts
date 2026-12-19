@@ -27,7 +27,8 @@ const schema = `
     identity TEXT NOT NULL DEFAULT '', tailprint TEXT NOT NULL DEFAULT '',
     turns INTEGER NOT NULL DEFAULT 0, active_ms INTEGER NOT NULL DEFAULT 0,
     version TEXT NOT NULL DEFAULT '', unrecognized INTEGER NOT NULL DEFAULT 0,
-    api_errors INTEGER NOT NULL DEFAULT 0, decisions INTEGER NOT NULL DEFAULT 0
+    api_errors INTEGER NOT NULL DEFAULT 0, decisions INTEGER NOT NULL DEFAULT 0,
+    missing_since TEXT NOT NULL DEFAULT '', degraded INTEGER NOT NULL DEFAULT 0
   );
   CREATE TABLE IF NOT EXISTS events (
     rowid INTEGER PRIMARY KEY, event_id TEXT NOT NULL UNIQUE, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -93,10 +94,24 @@ async function physicalPath(path: string): Promise<string> {
   }
 }
 
+// Whether an error raised while one record was derived or written is a verdict on that record, so the record is stored
+// plainly and the read goes on. A database error that says nothing of the values bound (a busy or full database, a
+// failed read or write) is none: the file is abandoned as it stands, and the next scan reads it again from its stored
+// cursor.
+function recordFault(error: unknown): boolean {
+  const fault = object(error);
+  return fault.name !== "SQLiteError" || /^SQLITE_(CONSTRAINT|MISMATCH|TOOBIG|RANGE)/.test(string(fault.code));
+}
+
+function subagentFolder(source: string): string {
+  return join(dirname(source), basename(source, ".jsonl"), "subagents") + sep;
+}
+
 /**
- * Maintains the derived index of the recordings under `dataDir`: walks the projects directory, tells a moved recording
- * from a new one, reads what each appended since its last read, runs the versioned upgrade steps, and publishes each
- * change to live clients. Everything the HTTP routes read is served by `queries`, over the same connection.
+ * Maintains the index of the recordings under `dataDir`: walks the projects directory, tells a moved recording from a
+ * new one, reads what each appended since its last read, keeps a recording whose file is gone, runs the versioned
+ * upgrade steps, and publishes each change to live clients. Everything the HTTP routes read is served by `queries`,
+ * over the same connection.
  */
 export class Recorder {
   readonly db: Database;
@@ -115,6 +130,11 @@ export class Recorder {
   changes = 0;
   /** The directories the last scan could not read and the recordings it could not index, which the catalog reports. */
   scanWarnings = 0;
+  /**
+   * The kept recordings whose path held a file in the last scan that does not hold what was kept. The file is not
+   * indexed, because it would replace the only copy; removing the kept recording lets the next scan index it.
+   */
+  keptConflicts: string[] = [];
   private scanning: Promise<string[]> | null = null;
   private timer?: ReturnType<typeof setInterval>;
   private stopped = false;
@@ -139,6 +159,8 @@ export class Recorder {
     if (!fields.has("unrecognized")) db.exec("ALTER TABLE sessions ADD COLUMN unrecognized INTEGER NOT NULL DEFAULT 0");
     if (!fields.has("api_errors")) db.exec("ALTER TABLE sessions ADD COLUMN api_errors INTEGER NOT NULL DEFAULT 0");
     if (!fields.has("decisions")) db.exec("ALTER TABLE sessions ADD COLUMN decisions INTEGER NOT NULL DEFAULT 0");
+    if (!fields.has("missing_since")) db.exec("ALTER TABLE sessions ADD COLUMN missing_since TEXT NOT NULL DEFAULT ''");
+    if (!fields.has("degraded")) db.exec("ALTER TABLE sessions ADD COLUMN degraded INTEGER NOT NULL DEFAULT 0");
     const costFields = new Set(db.query<{ name: string }, []>("PRAGMA table_info(session_costs)").all().map(row => row.name));
     if (!costFields.has("api_ms")) db.exec("ALTER TABLE session_costs ADD COLUMN api_ms REAL");
     if (!costFields.has("tool_ms")) db.exec("ALTER TABLE session_costs ADD COLUMN tool_ms REAL");
@@ -182,13 +204,15 @@ export class Recorder {
       }
       db.exec("PRAGMA user_version=7");
     })();
-    const interrupted = db.query<{ id: string }, []>("SELECT id FROM sessions WHERE events != (SELECT count(*) FROM events WHERE session_id=sessions.id)").all();
+    // A recording kept without its file (`missing_since`) has nothing to be read again from, so neither mark below
+    // applies to it: it keeps the records and the estimates its last read stored.
+    const interrupted = db.query<{ id: string }, []>("SELECT id FROM sessions WHERE missing_since='' AND events != (SELECT count(*) FROM events WHERE session_id=sessions.id)").all();
     for (const row of interrupted) db.query("UPDATE sessions SET mtime=0, identity='' WHERE id=?").run(row.id);
     // Unchanged recordings are never rescanned, so requests indexed with other rates or rules (or by a build that did
     // not stamp them) are re-indexed to keep every total on the bundled rates.
     const stale = db.query<{ model: string; rates: string }, []>("SELECT DISTINCT model, rates FROM usage_records").all()
       .filter(row => !currentRates(row.model, row.rates));
-    if (stale.length) db.query(`UPDATE sessions SET mtime=0, identity='' WHERE id IN (SELECT session_id FROM usage_records
+    if (stale.length) db.query(`UPDATE sessions SET mtime=0, identity='' WHERE missing_since='' AND id IN (SELECT session_id FROM usage_records
       WHERE (model, rates) IN (VALUES ${stale.map(() => "(?,?)").join(",")}))`).run(...stale.flatMap(row => [row.model, row.rates]));
   }
 
@@ -243,21 +267,17 @@ export class Recorder {
     for (const listener of this.progressListeners) listener(progress);
   }
 
-  private async discover(directory: string, files: string[], depth = 0): Promise<boolean> {
-    if (depth > 6) return true;
+  private async discover(directory: string, files: string[], depth = 0): Promise<void> {
+    if (depth > 6) return;
     try {
       const entries = await readdir(directory, { withFileTypes: true });
-      let complete = true;
       for (const entry of entries) {
         const path = join(directory, entry.name);
-        if (entry.isDirectory()) complete = await this.discover(path, files, depth + 1) && complete;
+        if (entry.isDirectory()) await this.discover(path, files, depth + 1);
         else if (entry.isFile() && entry.name.endsWith(".jsonl")) files.push(path);
       }
-      return complete;
     } catch (error) {
-      if (object(error).code === "ENOENT") return true;
-      this.scanWarnings++;
-      return false;
+      if (object(error).code !== "ENOENT") this.scanWarnings++;
     }
   }
 
@@ -280,28 +300,70 @@ export class Recorder {
   }
 
   /**
+   * Keeps the recordings among `rows` whose file is gone, and returns the ids of the rows it changed. Claude Code
+   * deletes recordings older than its retention period, the index holds every record of one in full, and nothing here
+   * can tell that sweep from a deletion the user meant. So a scan only stamps the row with the time it first found the
+   * file gone, which the replay shows, and the user removes the recording there (`RecordingQueries.remove()`). A walk
+   * cannot tell a deleted file from one it did not reach, so `stat()` confirms each, and nothing is stamped while the
+   * projects directory itself is missing, as when its drive is unplugged. A row that holds no record is dropped, since
+   * there is nothing to keep.
+   */
+  private async keepMissing(rows: Iterable<SourceRow>): Promise<string[]> {
+    if (!await stat(join(this.dataDir, "projects")).then(info => info.isDirectory(), () => false)) return [];
+    const stamp = new Date().toISOString();
+    const changed: string[] = [];
+    for (const row of rows) {
+      if (row.missing_since || !await stat(row.source).then(() => false, error => object(error).code === "ENOENT")) continue;
+      if (this.db.query("SELECT 1 FROM events WHERE session_id=? LIMIT 1").get(row.id)) this.db.query("UPDATE sessions SET missing_since=? WHERE id=?").run(stamp, row.id);
+      else this.db.query("DELETE FROM sessions WHERE id=?").run(row.id);
+      changed.push(row.id);
+    }
+    return changed;
+  }
+
+  /** Whether the file at `path` still begins with everything `row` was read from: its size and both checkpoints. */
+  private async holds(path: string, size: number, row: SourceRow): Promise<boolean> {
+    return row.size <= size && row.fingerprint === await this.fingerprint(path, row.size) && row.tailprint === await this.fingerprint(path, row.size, true);
+  }
+
+  // A recording's id is derived from its path, and a recording that moved away keeps the id its first path gave it, so
+  // a different file that later appears at that path takes the next id the path derives.
+  private freshId(path: string): string {
+    const name = relative(this.dataDir, path);
+    const taken = this.db.query("SELECT 1 FROM sessions WHERE id=?");
+    for (let attempt = 0; ; attempt++) {
+      const id = createHash("sha256").update(attempt ? `${name}\n${attempt}` : name).digest("hex").slice(0, 24);
+      if (!taken.get(id)) return id;
+    }
+  }
+
+  /**
    * The row of a known recording whose file is gone and whose path inside its project folder is this new file's, moved
    * to the new path, or undefined when no such row exists. A candidate's file is confirmed gone with `stat()`, so a walk
-   * that could not read every directory still tells a move from a file it did not reach. With several, only the one
-   * whose prefix checkpoint the new file still passes is taken, and none when no checkpoint passes, so two copies of one
-   * session id in cloned folders cannot claim each other's row and an unrelated file cannot claim either. The new
-   * `identity` is stored with the path because a move across volumes changes it without changing a byte.
+   * that could not read every directory still tells a move from a file it did not reach. Only a candidate whose prefix
+   * checkpoint the new file still passes is taken, and none when no checkpoint passes, so two copies of one session id
+   * in cloned folders cannot claim each other's row and an unrelated file cannot claim either. A recording kept since
+   * an earlier scan found its file gone stays a candidate for as long as it is kept, and its row holds the only copy
+   * of it, so the new file must pass its tail checkpoint as well: it then holds everything the row was read from. The
+   * new `identity` is stored with the path because a move across volumes changes it without changing a byte.
    */
   private async relocated(path: string, size: number, identity: string, displaced: Map<string, SourceRow[]>, known: Map<string, SourceRow>): Promise<SourceRow | undefined> {
-    const candidates: SourceRow[] = [];
+    let row: SourceRow | undefined;
     for (const candidate of displaced.get(this.projectPath(path)) ?? []) {
-      if (known.has(candidate.source) && await stat(candidate.source).then(() => false, error => object(error).code === "ENOENT")) candidates.push(candidate);
-    }
-    if (!candidates.length) return undefined;
-    let row: SourceRow | undefined = candidates.length === 1 ? candidates[0] : undefined;
-    if (!row) for (const candidate of candidates) {
-      if (candidate.size <= size && candidate.fingerprint === await this.fingerprint(path, candidate.size)) { row = candidate; break; }
+      if (!known.has(candidate.source) || !await stat(candidate.source).then(() => false, error => object(error).code === "ENOENT")) continue;
+      const passes = candidate.missing_since ? await this.holds(path, size, candidate)
+        : candidate.size <= size && candidate.fingerprint === await this.fingerprint(path, candidate.size);
+      if (passes) { row = candidate; break; }
     }
     if (!row) return undefined;
     known.delete(row.source);
     // An empty identity marks the row for re-reading and must stay empty.
     const stored = row.identity ? identity : row.identity;
-    this.db.query("UPDATE sessions SET source=?, identity=? WHERE id=?").run(path, stored, row.id);
+    this.db.query("UPDATE sessions SET source=?, identity=?, missing_since='' WHERE id=?").run(path, stored, row.id);
+    // The files of its subagent recordings move with it and are each found the same way. A subagent recording kept
+    // without its file cannot be, so its stored path follows the parent here, which keeps it in the parent's family.
+    if (!row.agent) this.db.query("UPDATE OR IGNORE sessions SET source=?2||substr(source,length(?1)+1) WHERE agent=1 AND missing_since!='' AND substr(source,1,length(?1))=?1")
+      .run(subagentFolder(row.source), subagentFolder(path));
     return { ...row, source: path, identity: stored };
   }
 
@@ -336,7 +398,7 @@ export class Recorder {
    */
   private async upgradeEach(fill: (session: { id: string; named: number }) => void, steps: number): Promise<boolean> {
     const step = this.db.transaction(fill);
-    const sessions = this.db.query<{ id: string; named: number }, []>("SELECT id, named FROM sessions WHERE mtime!=0").all();
+    const sessions = this.db.query<{ id: string; named: number }, []>("SELECT id, named FROM sessions WHERE mtime!=0 OR missing_since!=''").all();
     this.reportProgress({ phase: "upgrading", checked: this.indexing.checked, total: this.indexing.checked + steps * sessions.length });
     let slice = performance.now();
     let progressAt = slice;
@@ -363,6 +425,9 @@ export class Recorder {
     const version = this.db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version;
     const pending = migrations.filter(migration => version < migration.version);
     if (pending.length) this.reportProgress({ phase: "upgrading", checked: 0, total: 0 });
+    // A recording marked for re-reading whose file is already gone will never be read again, so it is stamped as kept
+    // before the steps run, which then fill it where it is like any other kept recording.
+    if (pending.length) await this.keepMissing(this.db.query<SourceRow, []>("SELECT * FROM sessions WHERE mtime=0 AND missing_since=''").all());
     for (const [index, migration] of pending.entries()) {
       const advance = () => this.db.exec(`PRAGMA user_version=${migration.version}`);
       if ("each" in migration) {
@@ -370,10 +435,13 @@ export class Recorder {
         advance();
       } else this.db.transaction(() => { migration.apply(this.db); advance(); })();
     }
+    // A step may rewrite the facets the catalog caches, and a catalog may have been served while it ran.
+    if (pending.length) this.queries.forget([]);
     this.scanWarnings = 0;
+    const conflicts: string[] = [];
     this.reportProgress({ phase: "discovering", checked: 0, total: 0 });
     const files: string[] = [];
-    const complete = await this.discover(join(this.dataDir, "projects"), files);
+    await this.discover(join(this.dataDir, "projects"), files);
     this.reportProgress({ phase: "indexing", checked: 0, total: files.length });
     let progressAt = performance.now();
     const known = new Map(this.db.query<SourceRow, []>("SELECT * FROM sessions").all().map(row => [row.source, row]));
@@ -403,12 +471,22 @@ export class Recorder {
         const identity = `${info.dev}:${info.ino}`;
         const moved = indexed ? undefined : await this.relocated(path, info.size, identity, displaced, known);
         const previous = indexed ?? moved;
-        if (previous && previous.size === info.size && previous.mtime === info.mtimeMs && previous.identity === identity) continue;
-        const id = previous?.id || createHash("sha256").update(relative(this.dataDir, path)).digest("hex").slice(0, 24);
+        // A kept recording has a file again. At its own path that file must still hold what the row was read from, as
+        // `relocated()` requires of one it moves; otherwise it is another file, and the row, the only copy of the
+        // recording, is left as it is, mark included, so the user can still remove it and let the file be indexed.
+        const returned = Boolean(previous?.missing_since);
+        if (indexed && returned && !await this.holds(path, info.size, indexed)) { conflicts.push(indexed.id); continue; }
+        if (previous && previous.size === info.size && previous.mtime === info.mtimeMs && previous.identity === identity) {
+          if (returned) { this.db.query("UPDATE sessions SET missing_since='' WHERE id=?").run(previous.id); changed.push(previous.id); }
+          continue;
+        }
+        const id = previous?.id || this.freshId(path);
         // A move keeps the file's bytes, so a moved recording of the same size is intact where a rewrite is suspected
-        // otherwise; its checkpoints still decide.
-        const reset = previous && ((moved ? info.size < previous.size : info.size <= previous.size) || previous.identity !== identity ||
-          previous.fingerprint !== await this.fingerprint(path, previous.size) || previous.tailprint !== await this.fingerprint(path, previous.size, true));
+        // otherwise; its checkpoints still decide. A returned file was just shown to hold the kept records, so it is
+        // read on from the cursor, and from the start only when the row was marked for re-reading.
+        const reset = previous && (indexed && returned ? !previous.identity
+          : (moved ? info.size < previous.size : info.size <= previous.size) || previous.identity !== identity ||
+            previous.fingerprint !== await this.fingerprint(path, previous.size) || previous.tailprint !== await this.fingerprint(path, previous.size, true));
         if (!previous) this.db.query("INSERT INTO sessions(id, session_id, source, agent) VALUES (?, ?, ?, ?)")
           .run(id, basename(path, ".jsonl"), path, Number(path.includes(`${sep}subagents${sep}`) || basename(path).startsWith("agent-")));
         if (reset) this.db.transaction(() => {
@@ -418,7 +496,7 @@ export class Recorder {
           this.db.query("DELETE FROM session_facets WHERE session_id = ?").run(id);
           this.db.query(`UPDATE sessions SET title='',cwd='',branch='',model='',started='',updated='',events=0,
             messages=0,tools=0,errors=0,edits=0,cursor=0,warnings=0,named=0,turns=0,active_ms=0,version='',unrecognized=0,
-            api_errors=0,decisions=0 WHERE id=?`).run(id);
+            api_errors=0,decisions=0,degraded=0 WHERE id=?`).run(id);
         })();
         const row = this.db.query<SourceRow, [string]>("SELECT * FROM sessions WHERE id=?").get(id)!;
         // Claude Code files `cost-state` as last-wins, so the last one read replaces the stored total; a read that
@@ -489,51 +567,77 @@ export class Recorder {
             }
           }
         });
+        // One record of an unexpected shape must not stop its recording. `normalize()` returns such a record as a
+        // plain one, what the record adds to the recording's row is read under one guard, and a batch the index
+        // refuses is written again one record at a time, so only the record at fault is stored without what was
+        // derived from it. Each is counted once in `degraded`, and every record still takes its sequence number.
+        const degraded = new Set<number>();
+        const writeBare = (event: ReplayEvent) => this.db.query(`INSERT OR IGNORE INTO events(event_id,session_id,sequence,offset,category,type,error,tools,raw,text,role,timestamp,cwd)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(event.id, id, event.sequence, event.offset, event.category, event.type, Number(event.error),
+          event.toolNames.filter(name => isFacetValue(name)).join("\n"), JSON.stringify(event.raw), event.text, event.role, event.timestamp, event.cwd || "");
+        const store = (events: ReplayEvent[]) => {
+          try { write(events); return; }
+          catch (error) { if (!recordFault(error)) throw error; }
+          for (const event of events) {
+            try { write([event]); }
+            catch (error) {
+              if (!recordFault(error)) throw error;
+              writeBare(event);
+              degraded.add(event.sequence);
+            }
+          }
+        };
         for await (const line of readJsonLines(path, row.cursor, info.size)) {
           row.cursor = line.nextOffset;
           if (!line.value) { row.warnings += Number(line.malformed); continue; }
           const event = normalize(line.value, id, line.offset, row.events, transcript);
-          for (const sequence of transcript.note(line.value)) revise(sequence);
-          recordedCost = readCostState(line.value) ?? recordedCost;
-          const turn = turnDuration(line.value);
-          if (turn !== null) { row.turns++; row.active_ms += turn; }
+          if (event.degraded) degraded.add(event.sequence);
           row.events++;
-          row.messages += Number(event.category === "message");
-          row.tools += event.toolNames.length;
-          row.errors += Number(event.error);
-          row.api_errors += Number(isApiError(line.value));
-          row.decisions += decidedResults(event.blocks);
-          row.edits ||= Number(event.toolNames.some(name => /^(edit|write|multiedit|notebookedit)$/i.test(name)));
-          row.cwd ||= event.cwd || "";
-          row.session_id = string(line.value.sessionId) || string(line.value.session_id) || row.session_id;
-          row.branch = string(line.value.gitBranch) || row.branch;
-          const model = string(object(line.value.message).model);
-          if (model && model !== syntheticModel) row.model = model;
-          row.version = recordedVersion(line.value.version) || row.version;
-          row.unrecognized += Number(unrecognizedKind(event.type, recordSubtype(event.type, line.value)) !== null);
-          // `named` keeps the rank of the explicit title the row holds, so the latest title of a kind replaces it and a
-          // title of a lower kind never does.
-          const explicit = explicitTitle(event.type, line.value);
-          if (explicit && explicit.rank >= row.named) { row.title = explicit.title; row.named = explicit.rank; }
-          else if (!row.title || (!row.named && row.title.startsWith("Session "))) row.title = promptTitle(event) || row.title;
-          if (event.timestamp) {
-            if (!row.started || event.timestamp < row.started) row.started = event.timestamp;
-            if (!row.updated || event.timestamp > row.updated) row.updated = event.timestamp;
+          try {
+            for (const sequence of transcript.note(line.value)) revise(sequence);
+            recordedCost = readCostState(line.value) ?? recordedCost;
+            const turn = turnDuration(line.value);
+            if (turn !== null) { row.turns++; row.active_ms += turn; }
+            row.messages += Number(event.category === "message");
+            row.tools += event.toolNames.length;
+            row.errors += Number(event.error);
+            row.api_errors += Number(isApiError(line.value));
+            row.decisions += decidedResults(event.blocks);
+            row.edits ||= Number(event.toolNames.some(name => /^(edit|write|multiedit|notebookedit)$/i.test(name)));
+            row.cwd ||= event.cwd || "";
+            row.session_id = string(line.value.sessionId) || string(line.value.session_id) || row.session_id;
+            row.branch = string(line.value.gitBranch) || row.branch;
+            const model = string(object(line.value.message).model);
+            if (model && model !== syntheticModel) row.model = model;
+            row.version = recordedVersion(line.value.version) || row.version;
+            row.unrecognized += Number(unrecognizedKind(event.type, recordSubtype(event.type, line.value)) !== null);
+            // `named` keeps the rank of the explicit title the row holds, so the latest title of a kind replaces it and a
+            // title of a lower kind never does.
+            const explicit = explicitTitle(event.type, line.value);
+            if (explicit && explicit.rank >= row.named) { row.title = explicit.title; row.named = explicit.rank; }
+            else if (!row.title || (!row.named && row.title.startsWith("Session "))) row.title = promptTitle(event) || row.title;
+            if (event.timestamp) {
+              if (!row.started || event.timestamp < row.started) row.started = event.timestamp;
+              if (!row.updated || event.timestamp > row.updated) row.updated = event.timestamp;
+            }
+          } catch (error) {
+            if (!recordFault(error)) throw error;
+            degraded.add(event.sequence);
           }
           batch.push(event);
-          if (batch.length >= 250) { write(batch); batch = []; await Bun.sleep(0); }
+          if (batch.length >= 250) { store(batch); batch = []; await Bun.sleep(0); }
         }
-        write(batch);
+        store(batch);
         if (recordedCost) this.db.query("INSERT OR REPLACE INTO session_costs(session_id,cost,started,unknown_models,model_usage,api_ms,tool_ms) VALUES (?,?,?,?,?,?,?)")
           .run(id, recordedCost.costUSD, recordedCost.startedAt, Number(recordedCost.unknownModelCost), JSON.stringify(recordedCost.models), recordedCost.apiDurationMs, recordedCost.toolDurationMs);
         const stamp = new Date(info.mtimeMs).toISOString();
         this.db.query(`UPDATE sessions SET cwd=?,title=?,branch=?,model=?,started=?,updated=?,events=?,messages=?,tools=?,errors=?,
           edits=?,size=?,mtime=?,cursor=?,fingerprint=?,warnings=?,named=?,session_id=?,identity=?,tailprint=?,turns=?,active_ms=?,
-          version=?,unrecognized=?,api_errors=?,decisions=? WHERE id=?`).run(
+          version=?,unrecognized=?,api_errors=?,decisions=?,degraded=?,missing_since='' WHERE id=?`).run(
           row.cwd, row.title || `Session ${row.session_id.slice(0, 8)}`, row.branch, row.model, row.started || stamp, row.updated || stamp,
           row.events, row.messages, row.tools, row.errors, row.edits, info.size, info.mtimeMs, row.cursor,
           await this.fingerprint(path, info.size), row.warnings, row.named, row.session_id, identity, await this.fingerprint(path, info.size, true),
-          row.turns, row.active_ms, row.version, row.unrecognized, row.api_errors, row.decisions, id);
+          row.turns, row.active_ms, row.version, row.unrecognized, row.api_errors, row.decisions, row.degraded + degraded.size, id);
         // The recordings read most recently are the ones a live session keeps appending to.
         if (this.transcripts.size >= 32) this.transcripts.delete(this.transcripts.keys().next().value!);
         this.transcripts.set(id, { cursor: row.cursor, texts: transcript });
@@ -555,14 +659,13 @@ export class Recorder {
         }
       }
     }
-    if (complete && !interrupted) for (const row of known.values()) {
-      this.db.query("DELETE FROM sessions WHERE id=?").run(row.id);
-      changed.push(row.id);
-    }
+    if (!interrupted) changed.push(...await this.keepMissing(known.values()));
+    const conflicted = conflicts.length !== this.keptConflicts.length || conflicts.some((id, index) => id !== this.keptConflicts[index]);
+    this.keptConflicts = conflicts;
     const firstIndex = !this.indexedAt;
     if (!interrupted) this.indexedAt = new Date().toISOString();
     if (changed.length > published) this.publish(changed.slice(published));
-    else if (!interrupted && (firstIndex || changed.length)) this.emit();
+    else if (conflicted || (!interrupted && (firstIndex || changed.length))) this.emit();
     return changed;
   }
 

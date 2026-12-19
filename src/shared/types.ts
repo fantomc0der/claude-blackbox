@@ -39,6 +39,9 @@ export interface ReplayEvent {
   cwd?: string;
   agentId?: string;
   raw: Record<string, unknown>;
+  /** Set when the record's shape could not be followed, so it is kept as a plain record: no blocks, a `system` category,
+   *  and its raw record in full. Derived whenever the record is read, never stored. */
+  degraded?: true;
 }
 
 export interface UsageSummary {
@@ -159,6 +162,11 @@ export interface Session {
   version: string;
   /** Records whose type, or `system` or `attachment` subtype, this build does not recognize. */
   unrecognizedCount: number;
+  /** Records stored as plain records because their shape could not be followed. */
+  degradedCount: number;
+  /** When a scan first found the recording's file gone, as an ISO string, or "" while the file is on disk. A recording
+   *  without its file is kept from the index's own copy until it is removed on purpose. */
+  missingSince: string;
   snippet?: string;
   matchEventId?: string;
   matchCategory?: ReplayEvent["category"];
@@ -214,8 +222,28 @@ export interface Catalog {
   groups: WorkspaceGroup[];
   dataDir: string;
   indexedAt: string;
+  /** Everything the index could not take in whole: `malformedLines`, `degradedRecords`, `unreadableSources`, and
+   *  `keptConflicts` together. Zero when every record of every readable file is indexed as it was written. */
   warnings: number;
+  /** Lines that are not a JSON object, which are left out of the index. */
+  malformedLines: number;
+  /** Records stored as plain records because their shape could not be followed. */
+  degradedRecords: number;
+  /** Directories the last scan could not list and recording files it could not read. */
+  unreadableSources: number;
+  /** Recordings whose file is no longer on disk, kept from the index's own copy. */
+  keptRecordings: number;
+  /** Kept recordings whose path holds a file again that does not hold what was kept, so the file is not indexed. */
+  keptConflicts: string[];
   demo: boolean;
+}
+
+/** What removing a kept recording removed with it, and what it left. */
+export interface RemovedRecording {
+  /** The recordings removed: the one named, and its subagent recordings whose files are gone too. */
+  removed: string[];
+  /** Its subagent recordings left in place because their files are still on disk. */
+  remaining: number;
 }
 
 /**

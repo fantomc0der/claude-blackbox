@@ -29,10 +29,17 @@ import { decidedResults, explicitTitle, normalize, object, requestMessageType } 
  * rewrites values the stored records already hold, or marks the recordings whose stored rows an earlier build derived
  * differently for re-reading. Versions 18 and 19 were once whole-index steps whose one statement read every event,
  * which kept the page from loading for most of a minute after an upgrade of an index of a few gigabytes.
+ *
+ * Since version 20 the index keeps a recording whose file is gone (`sessions.missing_since`), and its stored records
+ * are then the only copy. Such a recording can never be read again, so marking it for re-reading does nothing: a step
+ * that changes what a stored row holds must fill it from the stored records for a kept recording, and
+ * `upgradeEach()` passes every kept recording to a fill for that reason. An index at version 20 or above also must
+ * never be opened by a build below it, whose scan deletes every recording without a file; the version check in the
+ * constructor is what prevents that.
  */
 
 /** The version a fully upgraded index reports in `PRAGMA user_version`; the constructor refuses to open a newer one. */
-export const indexVersion = 19;
+export const indexVersion = 20;
 
 /** The row a per-recording step fills: a recording's id and `sessions.named`, the rank of its explicit title. */
 export interface UpgradeSession { readonly id: string; readonly named: number }
@@ -61,6 +68,8 @@ const version17DecisionTexts = [
   "[Tool call skipped:", "[Tool call not completed:", "Hook PreToolUse", "Permission for this command was denied",
   "Permission for this action ", "auto mode's safety classifier", ", so auto mode cannot determine the safety of ", " was not reviewed",
 ];
+// The record types version 20 first recognizes, which an earlier build counted in `sessions.unrecognized`.
+const version20Types = ["data-flow-records", "data-flow-incomplete", "call-started", "derived-from", "session-owner", "api-request-route", "tools-used"];
 
 export const migrations: readonly Migration[] = [
   // Version 15 marks every recording for re-reading. It stands for versions 8 to 15, which each once marked only the
@@ -203,6 +212,29 @@ export const migrations: readonly Migration[] = [
       const copied = db.query<{ found: number }, [string, string]>("SELECT EXISTS (SELECT 1 FROM events WHERE session_id=? AND type=? AND text!='') AS found");
       const reset = db.query("UPDATE sessions SET mtime=0, identity='' WHERE id=?");
       return ({ id }) => { if (copied.get(id, requestMessageType)!.found) reset.run(id); };
+    },
+  },
+  // Version 20 keeps a recording whose file is gone and counts the records stored plainly; both are new `sessions`
+  // columns the constructor adds, so no stored row changes for them. It also recognizes seven record types Claude Code
+  // 2.1.325 to 2.1.353 write, which an earlier build counted as unrecognized. None of them carries a message, a
+  // `content`, or a `summary`, so `normalize()` reads each as it did and no recording is re-read: only the count and
+  // the `unrecognized` facet rows are stale. A recording holding such a facet row has its records of that type taken
+  // off the count and the row deleted, which reads its events' `type`. The facet row is the step's own guard, so a
+  // repeated run changes nothing.
+  {
+    version: 20,
+    each: db => {
+      const kinds = JSON.stringify(version20Types.map(type => `type:${type}`));
+      const stale = db.query<{ value: string }, [string, string]>("SELECT value FROM session_facets WHERE session_id=?1 AND kind='unrecognized' AND value IN (SELECT value FROM json_each(?2))");
+      const records = db.query<{ count: number }, [string, string]>("SELECT count(*) AS count FROM events WHERE session_id=? AND type=?");
+      const lower = db.query("UPDATE sessions SET unrecognized=max(0,unrecognized-?) WHERE id=?");
+      const drop = db.query("DELETE FROM session_facets WHERE session_id=? AND kind='unrecognized' AND value=?");
+      return ({ id }) => {
+        for (const { value } of stale.all(id, kinds)) {
+          lower.run(records.get(id, value.slice("type:".length))!.count, id);
+          drop.run(id, value);
+        }
+      };
     },
   },
 ];
