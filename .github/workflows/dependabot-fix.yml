@@ -51,8 +51,10 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          alerts=$(gh api --paginate "repos/$REPO/dependabot/alerts" \
-            --jq '[.[] | select(.state == "open")] | length')
+          # With --paginate, gh runs the --jq filter on each page and prints one
+          # result per page, so the per-page counts are added up here.
+          alerts=$(gh api --paginate "repos/$REPO/dependabot/alerts?state=open&per_page=100" \
+            --jq 'length' | awk '{ total += $1 } END { print total + 0 }')
           outdated_output=$(bun outdated 2>&1 || true)
           outdated=$(printf '%s\n' "$outdated_output" | awk -F'|' '
             NF >= 5 {
