@@ -4,7 +4,7 @@ import { announcedChange, forgetAnnouncedChanges, isAbort, request } from "./lib
 import { dismissable, rememberFocus } from "./lib/dismissable";
 import { withLocalDays } from "./lib/format";
 import { createLocation } from "./lib/location";
-import { indexWarnings, removalNotice } from "./lib/notices";
+import { dismissible, indexWarnings, removalNotice, type DismissedWarnings } from "./lib/notices";
 import { replayKeys } from "./lib/replay-filters";
 import { createRefreshQueue } from "./lib/refresh-queue";
 import { Sidebar } from "./components/sidebar";
@@ -32,6 +32,12 @@ function usageScope(query: string | null): string | null {
   for (const key of ["sort", "offset", "limit"]) params.delete(key);
   params.sort();
   return params.toString();
+}
+
+const dismissedKey = "blackbox:dismissed-index-warnings";
+function storedDismissal(): DismissedWarnings {
+  try { const stored = JSON.parse(localStorage.getItem(dismissedKey) || "{}"); return { lines: Number(stored.lines) || 0, plain: Number(stored.plain) || 0 }; }
+  catch { return { lines: 0, plain: 0 }; }
 }
 
 export function App() {
@@ -191,6 +197,19 @@ export function App() {
     finally { setRefreshing(false); }
   };
   const notify = (message: string) => setToast({ message });
+  // Lines left out and records stored plainly stay counted for as long as their recording is indexed, so the reader
+  // may dismiss those two sentences. They return when either count grows, and a count that fell, as after a rewritten
+  // recording is read again, lowers what was dismissed so a later rise shows.
+  const [dismissed, setDismissed] = createSignal(storedDismissal());
+  const remember = (next: DismissedWarnings) => {
+    setDismissed(next);
+    try { localStorage.setItem(dismissedKey, JSON.stringify(next)); } catch { /* The dismissal still holds for this page. */ }
+  };
+  createEffect(() => catalog(), current => {
+    const past = untrack(dismissed);
+    if (current && (current.malformedLines < past.lines || current.degradedRecords < past.plain)) remember({ lines: Math.min(past.lines, current.malformedLines), plain: Math.min(past.plain, current.degradedRecords) });
+  });
+  const warnings = createMemo(() => catalog() ? indexWarnings(catalog()!, dismissed()) : []);
   // The replay closes on the recording that no longer exists, and the refresh clears the error its last read may have
   // left. Its row leaves the list with that refresh, so focus goes to the search field afterwards instead of to a row
   // about to disappear, unless the reader has moved it meanwhile.
@@ -289,10 +308,10 @@ export function App() {
     <Sidebar catalog={catalog()} indexing={indexing()} refreshing={refreshing()} params={params()} navigate={navigate} group={() => setGroupOpen(true)} refresh={() => void refresh()} close={() => setNavOpen(false)} hidden={mobile() && !navOpen()} />
     <main class="main-shell" id="main-content"><header class="topbar"><div class="breadcrumbs"><button class="mobile-menu icon-button" aria-label="Open workspace navigation" onClick={() => setNavOpen(true)}><Icon name="menu" /></button><Icon name="box" size={16} /><span>Flight recorder</span><span class="breadcrumb-divider">/</span><strong>{currentWorkspace()?.name || (params().get("bookmarked") ? "Bookmarked" : "All workspaces")}</strong></div><div class="topbar-actions"><Show when={catalog()?.demo}><span class="demo-label">DEMO MODE</span></Show><Show when={catalog() && !catalog()!.indexedAt}><span class="indexing-state" role="status"><span class="live-dot" />{indexing()?.phase === "upgrading" ? "Upgrading index…" : "Indexing recordings…"}</span></Show><span class={['connection-state', { disconnected: !connected() }]}><span class="live-dot" />{connected() ? "Connected locally" : "Reconnecting…"}</span><button class="icon-button" ref={helpButton} aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)" onClick={() => setHelp(value => !value)}><Icon name="keyboard" size={18} /></button></div></header>
       <Show when={error()}><div class="error-banner" role="alert"><Icon name="alert" size={16} />{error()}<button class="text-button" onClick={changed}>Retry</button></div></Show>
-      <Show when={catalog()?.warnings ? catalog() : null}>{current => <div class="warning-banner"><Icon name="alert" size={14} /><p>{indexWarnings(current()).join(" ")}<For each={current().keptConflicts.slice(0, 3)}>{(id, index) => <> <a href={keptHref(id)} onClick={event => openKept(event, id)}>{current().keptConflicts.length === 1 ? "Open the kept recording" : `Open kept recording ${index() + 1}`}</a></>}</For></p></div>}</Show>
+      <Show when={warnings().length ? catalog() : null}>{current => <div class="warning-banner"><Icon name="alert" size={14} /><p>{warnings().join(" ")}<For each={current().keptConflicts.slice(0, 3)}>{(id, index) => <> <a href={keptHref(id)} onClick={event => openKept(event, id)}>{current().keptConflicts.length === 1 ? "Open the kept recording" : `Open kept recording ${index() + 1}`}</a></>}</For></p><Show when={dismissible(current(), dismissed())}><button type="button" class="text-button" title="Hide these counts until one of them grows. The index status keeps them." onClick={() => remember({ lines: current().malformedLines, plain: current().degradedRecords })}>Dismiss</button></Show></div>}</Show>
       <div class={['content-shell', { 'library-collapsed': libraryCollapsed() }]} style={{ '--library-width': libraryWidth() === undefined ? undefined : `${libraryWidth()}px` }}><Library catalog={catalog()} page={page()} usageCurrent={usageScope(pageQuery()) === usageScope(listQuery())} pending={pending()} params={params()} navigate={navigate} query={query()} setQuery={setQuery} searchRef={element => searchInput = element} focusReplay={id => setHeadingFocus(id ? { id, from: document.activeElement } : null)} />
         <Show when={params().get("session") && !libraryCollapsed()}><LibraryDivider resize={setLibraryWidth} /></Show>
-        <Show when={params().get("session")} keyed>{id => <ReplayPanel id={id} session={session()} revision={revision()} anchor={params().get("event") || ""} params={params()} navigate={navigate} traversal={traversal} changed={changed} close={closeReplay} removed={removed} notify={notify} libraryCollapsed={libraryCollapsed()} toggleLibrary={() => setLibraryCollapsed(value => !value)} overviewVisible={overviewVisible()} toggleOverview={() => setOverviewVisible(value => !value)} />}</Show>
+        <Show when={params().get("session")} keyed>{id => <ReplayPanel id={id} session={session()} revision={revision()} anchor={params().get("event") || ""} params={params()} navigate={navigate} traversal={traversal} changed={changed} close={closeReplay} removed={removed} keptConflict={Boolean(catalog()?.keptConflicts.includes(id))} notify={notify} libraryCollapsed={libraryCollapsed()} toggleLibrary={() => setLibraryCollapsed(value => !value)} overviewVisible={overviewVisible()} toggleOverview={() => setOverviewVisible(value => !value)} />}</Show>
       </div>
     </main>
     <Show when={dialogOpen()}><WorkspaceDialog catalog={catalog()!} onClose={() => setGroupOpen(false)} onSaved={changed} onUngrouped={ungrouped}><Toast notice={toast()} hold={setToastHeld} /></WorkspaceDialog></Show>

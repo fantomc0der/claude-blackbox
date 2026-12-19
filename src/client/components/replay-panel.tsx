@@ -102,7 +102,7 @@ function Provenance(props: { session: Session }) {
   </p>;
 }
 
-export function ReplayPanel(props: { id: string; session: Session | null; revision: number; anchor: string; params: URLSearchParams; navigate: Navigate; traversal: () => boolean; changed: () => void; close: () => void; removed: (result: RemovedRecording) => void; notify: (message: string) => void; libraryCollapsed: boolean; toggleLibrary: () => void; overviewVisible: boolean; toggleOverview: () => void }) {
+export function ReplayPanel(props: { id: string; session: Session | null; revision: number; anchor: string; params: URLSearchParams; navigate: Navigate; traversal: () => boolean; changed: () => void; close: () => void; removed: (result: RemovedRecording) => void; keptConflict: boolean; notify: (message: string) => void; libraryCollapsed: boolean; toggleLibrary: () => void; overviewVisible: boolean; toggleOverview: () => void }) {
   let scroll!: HTMLDivElement;
   const initialFilters = untrack(() => replayFilters(props.params));
   const [kind, setKind] = createSignal(initialFilters.kind);
@@ -129,7 +129,8 @@ export function ReplayPanel(props: { id: string; session: Session | null; revisi
   const [restoreScroll, setRestoreScroll] = createSignal<(() => void) | null>(null);
   const familyRoot = () => family()?.members.find(member => member.session.id === family()?.rootId)?.session || null;
   const sessionTitle = () => (props.session?.isAgent ? family()?.members.find(member => member.session.id === props.id)?.label : null) || props.session?.title || "";
-  const resumeTarget = () => props.session?.isAgent ? familyRoot() : props.session;
+  // Claude Code resumes a session from its recording file, so a kept recording, whose file is gone, offers no command.
+  const resumeTarget = () => { const target = props.session?.isAgent ? familyRoot() : props.session; return target && !target.missingSince ? target : null; };
   let positionKey = untrack(() => replayPositionKey(props.id, props.params));
   const href = (id: string, event: string | null = null) => sessionHref(props.params, id, event);
   const openSession = (id: string, event: string | null = null) => {
@@ -730,7 +731,7 @@ export function ReplayPanel(props: { id: string; session: Session | null; revisi
           <button class="layout-button overview-toggle" aria-expanded={props.overviewVisible ? "true" : "false"} aria-controls="recording-overview" onClick={props.toggleOverview}>{props.overviewVisible ? "Hide overview" : "Show overview"}</button>
         </div>
       </div>
-      <Show when={props.session}>{session => <RecordingNotices session={session()} removed={props.removed} notify={props.notify} />}</Show>
+      <Show when={props.session}>{session => <RecordingNotices session={session()} conflict={props.keptConflict} removed={props.removed} notify={props.notify} />}</Show>
       <Show when={props.session}>{session => <SessionFamilyNavigation session={session()} family={family()} pending={familyPending()} error={familyError()} retry={() => setFamilyRetry(value => value + 1)} href={href} follow={followSession} open={openSession} preview={setPreviewId} />}</Show>
     </header>
     <div class="replay-controls">

@@ -29,6 +29,7 @@ test("a recording whose file is gone says so in its header and is removed with i
     await page.locator(".session-row").click();
     await expect(page.locator(".replay-panel-heading h2")).toHaveText("Kestrelmoor retention verification");
     await expect(page.locator(".recording-notices")).toHaveCount(0);
+    await expect(page.locator(".replay-actions > .resume-command")).toBeVisible();
 
     await rm(file);
     for (const name of ["first", "second"]) await rm(join(agents, `agent-${name}.jsonl`));
@@ -36,11 +37,13 @@ test("a recording whose file is gone says so in its header and is removed with i
     // The open replay learns of it from the change notice, and the recording stays listed and readable.
     const kept = page.locator(".recording-kept");
     await expect(kept).toContainText("This recording's file is no longer on disk. Blackbox kept its copy.");
+    // Claude Code resumes from the file, so the command is no longer offered.
+    await expect(page.locator(".resume-command")).toHaveCount(0);
     await expect(page.locator(".session-row")).toHaveCount(1);
     await expect(page.locator(".replay-event")).toHaveCount(2);
     await expect(page.locator(".warning-banner")).toHaveCount(0);
     const note = page.locator(".index-note");
-    await expect(note).toHaveAttribute("title", /^[\d,]+ recordings, of which 3 no longer have a file on disk and are kept in Blackbox's index\. All records are indexed\. 1 is of a kind newer /);
+    await expect(note).toHaveAttribute("title", /^[\d,]+ recordings, of which 3 no longer have a file on disk and are kept in Blackbox's index\. All records are indexed\. 1 is of a kind this version of Blackbox has no name for\./);
 
     const dialog = page.locator("dialog.confirm-dialog");
     await kept.getByRole("button", { name: "Remove from Blackbox" }).click();
@@ -86,13 +89,20 @@ test("the banner says what was left out, what is stored plainly, and which file 
     await recorder.scan();
     await page.goto("/?q=Tarnwick");
     const banner = page.locator(".warning-banner");
-    await expect(banner).toHaveText("1 line in 1 recording was not a valid record and was left out. 1 record in 1 recording could not be interpreted, so it is stored as a plain record under All events.");
+    await expect(banner.locator("p")).toHaveText("1 line in 1 recording was not a valid record and was left out. 1 record in 1 recording could not be interpreted, so it is stored as a plain record under All events.");
+    // Dismissing hides the two counts, across a reload, until one of them grows; the index status keeps them.
+    await banner.getByRole("button", { name: "Dismiss" }).click();
+    await expect(banner).toHaveCount(0);
+    await page.reload();
+    await expect(page.locator(".index-note")).toHaveAttribute("title", /1 line in 1 recording was not a valid record and was left out\. 1 record in 1 recording could not be interpreted/);
+    await expect(banner).toHaveCount(0);
     await page.locator(".session-row").click();
     await expect(page.locator(".recording-plain")).toHaveText("1 record in this recording could not be interpreted, so it is stored as a plain record under All events.");
     await expect(page.locator(".recording-kept")).toHaveCount(0);
     await page.getByRole("button", { name: "All events", exact: true }).click();
     await expect(page.locator(".replay-event")).toHaveCount(3);
     await expect(page.locator(".replay-event").last().locator(".replay-plain-record")).toHaveText("Blackbox could not interpret this record, so it is stored as a plain record");
+    await expect(page.locator(".replay-event").last()).not.toContainText("No renderable event content");
     await page.keyboard.press("Escape");
 
     // The file is deleted and another takes its name: the kept copy stays, and the banner links to it.
@@ -100,14 +110,18 @@ test("the banner says what was left out, what is stored plainly, and which file 
     await recorder.scan();
     await writeFile(file, lines([record("plain-records", "Tarnwick replacement recording " + "r".repeat(300), 0)]));
     await recorder.scan();
-    await expect(banner).toContainText("1 file on disk does not match the copy Blackbox kept under the same name, so it was not indexed. Remove the kept recording to index the file.");
+    // The dismissed counts stay hidden, and the file that was not indexed is reported with nothing to dismiss.
+    await expect(banner.locator("p")).toHaveText("1 file on disk does not match the copy Blackbox kept under the same name, so it was not indexed. Blackbox keeps its copy until you remove it; the file is indexed after that. Open the kept recording");
+    await expect(banner.getByRole("button", { name: "Dismiss" })).toHaveCount(0);
     await expect(page.locator(".session-row")).toHaveCount(1);
     await banner.getByRole("link", { name: "Open the kept recording" }).click();
     await expect(page.locator(".replay-panel-heading h2")).toContainText("Tarnwick plain record verification");
+    await expect(page.locator(".recording-kept")).toContainText("A different file now has this recording's name on disk. Blackbox kept its copy.");
     await page.locator(".recording-kept").getByRole("button", { name: "Remove from Blackbox" }).click();
     const dialog = page.locator("dialog.confirm-dialog");
     await expect(dialog.getByRole("heading")).toHaveText("Remove this recording from Blackbox?");
     await expect(dialog).toContainText("Its file is already gone, so this cannot be undone.");
+    await expect(dialog).toContainText("The file now on disk under its name will be indexed in its place.");
     await dialog.getByRole("button", { name: "Remove from Blackbox" }).click();
     await expect(page.locator(".toast")).toContainText("Removed the recording from Blackbox");
     await recorder.scan();

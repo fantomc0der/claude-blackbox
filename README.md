@@ -13,7 +13,7 @@ A local-first session archive built with **Bun**, **Solid 2 RC**, and **SQLite F
 - **Usage and estimated cost** per recording, folder, workspace group, and model/effort pair, beside Claude Code's own recorded total.
 - **Subagent navigation** between a main session and the agents it launched.
 - **Live updates** as recordings grow, without pulling you away from what you are reading.
-- **An archive that outlives the files**: recordings Claude Code deletes after its retention period stay searchable and replayable until you remove them.
+- **An archive that outlives the files**: recordings Blackbox has indexed stay searchable and replayable after Claude Code deletes their files, until you remove them.
 
 ## Quick Start
 

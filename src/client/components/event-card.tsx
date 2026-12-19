@@ -419,7 +419,7 @@ export function EventCard(props: EventCardProps) {
       <Match when={turn() !== null}><TurnDurationNote event={props.event} durationMs={turn()!} highlight={props.highlight} /></Match>
       <Match when={retry()}>{value => <ApiRetryNote event={props.event} retry={value()} highlight={props.highlight} />}</Match>
       <Match when={!hasBlocks() && props.event.text}><CodePanel title={`${props.event.type} record`} value={props.event.text} highlight={props.highlight} json /></Match>
-      <Match when={!hasBlocks() && !props.event.text}><section class="tool-unknown">No renderable event content.</section></Match>
+      <Match when={!hasBlocks() && !props.event.text && !props.event.degraded}><section class="tool-unknown">No renderable event content.</section></Match>
     </Switch><Show when={props.requestMessages}>{run => <RequestMessages run={run()} highlight={props.highlight} />}</Show></div>
     <Show when={props.filtered && props.onShowContext}><button class="replay-context-button" type="button" onClick={() => props.onShowContext?.(props.event.id)}><Icon name="arrow" size={12} />Show surrounding context</button></Show>
     <details class="replay-raw" onToggle={(event) => { setRawOpen(event.currentTarget.open); }}><summary>Raw event</summary><Show when={rawOpen()}><CodePanel title="Recorded event" value={eventRaw(props.event)} json /></Show></details>
