@@ -1,4 +1,4 @@
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal, createUniqueId, onSettled, untrack } from "solid-js";
+import { Errored, For, Match, Show, Switch, createEffect, createMemo, createSignal, createUniqueId, onSettled, untrack } from "solid-js";
 import type { ContentBlock, ReplayEvent } from "../../shared/types";
 import { apiRetry, noteFiling, thinkingMeasure, turnDuration } from "../../shared/records";
 import {
@@ -222,7 +222,7 @@ const statusClass = (status: ToolStatus) => status === "error" ? "tool-card-erro
 
 function ToolContent(props: { block: ContentBlock; result?: ContentBlock; highlight?: string }) {
   const input = () => getToolInput(props.block);
-  const name = () => (props.block.name ?? "").toLowerCase();
+  const name = () => (getString(props.block.name) ?? "").toLowerCase();
   const result = () => resultText(props.result);
   const images = () => resultImages(props.result);
   const terminal = () => ["bash", "shell", "powershell"].includes(name());
@@ -365,11 +365,11 @@ function ThinkingBlock(props: { block: ContentBlock; highlight?: string; measure
   const text = () => getString(props.block.thinking) ?? getString(props.block.text) ?? "";
   createEffect(() => Boolean(props.highlight) && mentions(text(), props.highlight!), value => { if (value) setOpen(true); });
   if (!text()) return <HiddenReasoning label="Reasoning not returned by the API" detail="The model reasoned here, but the API's thinking display setting returned only an encrypted signature, so there is no text to show." measure={props.measure} />;
-  return <details class="tool-thinking" open={open()} onToggle={(event) => { setOpen(event.currentTarget.open); }}><summary>Reasoning<Show when={props.measure}>{measure => <span class="thinking-measure"> · {thinkingSummary(measure())}</span>}</Show></summary><Show when={open()}><CodePanel title="Recorded reasoning" value={props.block.thinking ?? props.block.text ?? ""} highlight={props.highlight} /></Show></details>;
+  return <details class="tool-thinking" open={open()} onToggle={(event) => { setOpen(event.currentTarget.open); }}><summary>Reasoning<Show when={props.measure}>{measure => <span class="thinking-measure"> · {thinkingSummary(measure())}</span>}</Show></summary><Show when={open()}><CodePanel title="Recorded reasoning" value={text()} highlight={props.highlight} /></Show></details>;
 }
 
 function BlockRenderer(props: { block: ContentBlock; results?: Record<string, ContentBlock>; calls?: Record<string, ContentBlock>; highlight?: string; subagents?: SubagentNavigation; measure?: ThinkingMeasure | null }) {
-  if (props.block.type === "text") return <Markdown content={props.block.text ?? ""} highlight={props.highlight} />;
+  if (props.block.type === "text") return <Markdown content={getString(props.block.text) ?? ""} highlight={props.highlight} />;
   if (props.block.type === "thinking") return <ThinkingBlock block={props.block} highlight={props.highlight} measure={props.measure} />;
   if (props.block.type === "redacted_thinking") return <HiddenReasoning label="Reasoning redacted" detail="The API encrypted this reasoning step, so there is no text to show." measure={props.measure} />;
   if (props.block.type === "tool_use") return <ToolUse block={props.block} result={props.block.id ? props.results?.[props.block.id] : undefined} highlight={props.highlight} subagents={props.subagents} />;
@@ -413,14 +413,14 @@ export function EventCard(props: EventCardProps) {
   };
   return <article class={`replay-event replay-event-${presentation()} ${props.event.error ? "replay-event-error" : props.event.decision ? "replay-event-decision" : ""} ${props.selected ? "replay-event-selected" : ""}`} data-event-id={props.event.id} data-settled={settled() ? "true" : "false"}>
     <header class="replay-event-header"><span class="replay-role" title={roleDetail()}><Show when={roleIcon()}>{name => <Icon name={name()} size={14} class="replay-role-icon" />}</Show>{roleLabel()}</span><Show when={props.linkEvents !== false} fallback={<span class="replay-event-link"><time datetime={props.event.timestamp}>{timeLabel()}</time></span>}><a class="replay-event-link" href={permalink()} title={`Link to event ${props.event.sequence + 1}`}><time datetime={props.event.timestamp}>{timeLabel()}</time></a></Show><Show when={props.event.role === "assistant" && recordedModel() && recordedModel() !== "<synthetic>"}><span class="replay-recorded-model" title={`Recorded model: ${truncate(recordedModel()!, 256)}`}>{truncate(modelName(recordedModel()!), 80)}</span></Show><Show when={props.event.cwd && props.showWorkspace !== false}><code title={props.event.cwd}>{props.event.cwd}</code></Show><Show when={props.event.error}><span class="replay-error-label">{errorLabel()}</span></Show><Show when={props.event.decision}>{decision => <span class="replay-decision-label">{decisionLabels[decision()]}</span>}</Show></header>
-    <div class="replay-event-body"><For each={props.event.blocks}>{(block) => <BlockRenderer block={block} results={props.results} calls={props.calls} highlight={props.highlight} subagents={props.subagents} measure={measure()} />}</For><Switch>
+    <div class="replay-event-body"><Errored fallback={() => <p class="tool-hidden replay-plain-record" title="Its shape is not one this version of Blackbox can draw. Raw event shows the record in full.">Blackbox could not display this record</p>}><For each={props.event.blocks}>{(block) => <BlockRenderer block={block} results={props.results} calls={props.calls} highlight={props.highlight} subagents={props.subagents} measure={measure()} />}</For><Show when={props.event.degraded}><p class="tool-hidden replay-plain-record" title="Its shape is not one this version of Blackbox can follow, so nothing was drawn from it beyond its text. Raw event shows the record in full.">Blackbox could not interpret this record, so it is stored as a plain record</p></Show><Switch>
       <Match when={note()}>{filing => <RecordNote event={props.event} filing={filing()} highlight={props.highlight} />}</Match>
       <Match when={isRequestMessage(props.event)}><p class="tool-hidden" title={`${requestMessageDetail} Raw event shows this copy.`}>Message stored for the API request that follows</p></Match>
       <Match when={turn() !== null}><TurnDurationNote event={props.event} durationMs={turn()!} highlight={props.highlight} /></Match>
       <Match when={retry()}>{value => <ApiRetryNote event={props.event} retry={value()} highlight={props.highlight} />}</Match>
       <Match when={!hasBlocks() && props.event.text}><CodePanel title={`${props.event.type} record`} value={props.event.text} highlight={props.highlight} json /></Match>
-      <Match when={!hasBlocks() && !props.event.text}><section class="tool-unknown">No renderable event content.</section></Match>
-    </Switch><Show when={props.requestMessages}>{run => <RequestMessages run={run()} highlight={props.highlight} />}</Show></div>
+      <Match when={!hasBlocks() && !props.event.text && !props.event.degraded}><section class="tool-unknown">No renderable event content.</section></Match>
+    </Switch><Show when={props.requestMessages}>{run => <RequestMessages run={run()} highlight={props.highlight} />}</Show></Errored></div>
     <Show when={props.filtered && props.onShowContext}><button class="replay-context-button" type="button" onClick={() => props.onShowContext?.(props.event.id)}><Icon name="arrow" size={12} />Show surrounding context</button></Show>
     <details class="replay-raw" onToggle={(event) => { setRawOpen(event.currentTarget.open); }}><summary>Raw event</summary><Show when={rawOpen()}><CodePanel title="Recorded event" value={eventRaw(props.event)} json /></Show></details>
   </article>;

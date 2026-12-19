@@ -117,6 +117,10 @@ export function createHandler(options: HttpOptions): (request: Request) => Promi
         const session = queries.getSession(route[1]);
         if (!session) return json({ error: "This recording is no longer available." }, 404);
         if (request.method === "GET" && !route[2]) return json(session);
+        if (request.method === "DELETE" && !route[2]) {
+          if (!session.missingSince) return json({ error: "This recording's file is on disk, so Blackbox would index it again." }, 409);
+          return json(queries.remove(session.id));
+        }
         if (request.method === "GET" && route[2] === "subagents") return json(queries.subagents(session.id));
         if (request.method === "GET" && route[2] === "family") return json(queries.family(session.id));
         if (request.method === "GET" && route[2] === "timeline") return json(queries.timeline(session.id, url.searchParams));

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { RecordedCost, RecordedModelUsage, UsageSummary } from "../shared/types";
 import { object, string, syntheticModel } from "./normalize";
 import { isFacetValue } from "./facets";
-import { recordedDuration } from "../shared/records";
+import { recordedDuration, recordedTime } from "../shared/records";
 
 /** Rate multipliers for a request whose prompt, counting cache reads and writes, is over `above` tokens. */
 interface LongContext { above: number; input: number; output: number }
@@ -237,7 +237,6 @@ export function readCostState(raw: Record<string, unknown>): RecordedCost | null
   if (raw.type !== "cost-state") return null;
   const costUSD = money(raw.totalCostUSD);
   if (costUSD === null) return null;
-  const started = typeof raw.startTime === "number" ? raw.startTime : Date.parse(string(raw.startTime));
   const models = new Map<string, RecordedModelUsage>();
   for (const [name, entry] of Object.entries(object(raw.modelUsage))) {
     const model = normalizeModel(name);
@@ -255,7 +254,7 @@ export function readCostState(raw: Record<string, unknown>): RecordedCost | null
   }
   return {
     costUSD,
-    startedAt: Number.isFinite(started) ? new Date(started).toISOString() : "",
+    startedAt: recordedTime(raw.startTime),
     unknownModelCost: raw.hasUnknownModelCost === true,
     models: Object.fromEntries(models),
     apiDurationMs: recordedDuration(raw.totalAPIDuration),

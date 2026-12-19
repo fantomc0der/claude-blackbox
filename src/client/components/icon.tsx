@@ -23,6 +23,7 @@ const paths = {
   shield: "M12 2 3 6v6c0 5 9 10 9 10s9-5 9-10V6z m-5 10 4 4 6-6",
   refresh: "M20 7V2m0 5h-5 M4 17v5m0-5h5 M4 8a8 8 0 0 1 14-4l2 3 M4 17l2 3a8 8 0 0 0 14-4",
   alert: "m12 3 10 18H2z M12 9v5 M12 17v1",
+  info: "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0 M12 11v6 M12 7v1",
   edit: "m15 3 6 6-12 12H3v-6z M12 6l6 6",
   activity: "M2 12h5l3-8 4 16 3-8h5",
   menu: "M4 6h16 M4 12h16 M4 18h16",

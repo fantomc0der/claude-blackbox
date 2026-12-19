@@ -13,6 +13,7 @@ A local-first session archive built with **Bun**, **Solid 2 RC**, and **SQLite F
 - **Usage and estimated cost** per recording, folder, workspace group, and model/effort pair, beside Claude Code's own recorded total.
 - **Subagent navigation** between a main session and the agents it launched.
 - **Live updates** as recordings grow, without pulling you away from what you are reading.
+- **An archive that outlives the files**: recordings Blackbox has indexed stay searchable and replayable after Claude Code deletes their files, until you remove them.
 
 ## Quick Start
 
@@ -66,7 +67,8 @@ Press `Ctrl/⌘ K` or `/` to search and `?` for every shortcut. The [library gui
 - Markdown is sanitized. Scripts, arbitrary styling, and remote images are blocked. Supported embedded bitmap attachments require an explicit reveal action.
 - The derived SQLite index contains searchable transcript content and raw records. **It is sensitive, unencrypted local data**, not a redacted or encrypted vault. Protect it with the same care as your Claude directory. Windows permissions follow the parent directory's ACL; newly created Unix state directories request mode `0700`.
 - Default state: `~/.cache/claude-blackbox/<source-directory-hash>/index.sqlite`. A custom state directory must be outside the Claude data directory, including through directory links.
-- To reset, stop the server and remove only its chosen state directory. The next start rebuilds the index. This also removes its bookmarks and workspace groups; your source recordings remain untouched.
+- Blackbox keeps its copy of a recording after the file is deleted, including when Claude Code's own retention cleanup deletes it. To remove one, open it and choose **Remove from Blackbox**, which overwrites its rows in the index instead of only unlinking them. Older copies that an earlier version left in unused parts of the index file can remain until that space is reused.
+- To reset, stop the server and remove only its chosen state directory. The next start rebuilds the index from the recordings still on disk. This also removes its bookmarks, its workspace groups, and every kept recording whose file is gone; your source recordings remain untouched.
 
 ## Documentation
 
