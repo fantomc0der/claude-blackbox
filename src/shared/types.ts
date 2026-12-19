@@ -227,8 +227,12 @@ export interface Catalog {
   warnings: number;
   /** Lines that are not a JSON object, which are left out of the index. */
   malformedLines: number;
+  /** Recordings that hold at least one such line. */
+  malformedRecordings: number;
   /** Records stored as plain records because their shape could not be followed. */
   degradedRecords: number;
+  /** Recordings that hold at least one such record. */
+  degradedRecordings: number;
   /** Directories the last scan could not list and recording files it could not read. */
   unreadableSources: number;
   /** Recordings whose file is no longer on disk, kept from the index's own copy. */

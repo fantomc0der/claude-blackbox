@@ -649,6 +649,9 @@ export class Recorder {
           publishedAt = performance.now();
         }
       } catch (error) {
+        // A file deleted since it was listed is not unreadable: the next scan keeps its recording like any other
+        // whose file is gone.
+        if (object(error).code === "ENOENT") continue;
         this.scanWarnings++;
         console.warn(`Could not index ${basename(path)}: ${error instanceof Error ? error.message : "read error"}`);
       } finally {

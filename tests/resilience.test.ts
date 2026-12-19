@@ -200,7 +200,7 @@ test("the catalog counts what was left out, what was stored plainly, and what co
   const setup = await fixture();
   await writeFile(setup.file, setup.lines([record("Counted apart")]) + "{ not json\n[1,2]\n" + setup.lines([shapes["a record nested too deeply to walk"]()]));
   const recorder = await setup.open();
-  expect(await recorder.queries.catalog()).toMatchObject({ malformedLines: 2, degradedRecords: 1, unreadableSources: 0, keptRecordings: 0, keptConflicts: [], warnings: 3, unrecognizedRecords: 1 });
+  expect(await recorder.queries.catalog()).toMatchObject({ malformedLines: 2, malformedRecordings: 1, degradedRecords: 1, degradedRecordings: 1, unreadableSources: 0, keptRecordings: 0, keptConflicts: [], warnings: 3, unrecognizedRecords: 1 });
   expect(recorder.queries.list(new URLSearchParams()).items[0]).toMatchObject({ eventCount: 2, degradedCount: 1, unrecognizedCount: 1 });
   await mkdir(join(setup.data, "projects", "locked"));
   const fs = await import("node:fs/promises");

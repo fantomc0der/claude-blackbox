@@ -1,9 +1,10 @@
-import { createEffect, createMemo, createSignal, onSettled, Show, untrack } from "solid-js";
-import type { Catalog, IndexProgress, Session, SessionPage, WorkspaceGroup } from "../shared/types";
+import { createEffect, createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
+import type { Catalog, IndexProgress, RemovedRecording, Session, SessionPage, WorkspaceGroup } from "../shared/types";
 import { announcedChange, forgetAnnouncedChanges, isAbort, request } from "./lib/api";
 import { dismissable, rememberFocus } from "./lib/dismissable";
 import { withLocalDays } from "./lib/format";
 import { createLocation } from "./lib/location";
+import { indexWarnings, removalNotice } from "./lib/notices";
 import { replayKeys } from "./lib/replay-filters";
 import { createRefreshQueue } from "./lib/refresh-queue";
 import { Sidebar } from "./components/sidebar";
@@ -190,6 +191,18 @@ export function App() {
     finally { setRefreshing(false); }
   };
   const notify = (message: string) => setToast({ message });
+  // The replay closes on the recording that no longer exists, and the refresh clears the error its last read may have
+  // left. Its row leaves the list with that refresh, so focus goes to the search field afterwards instead of to a row
+  // about to disappear, unless the reader has moved it meanwhile.
+  const removed = (result: RemovedRecording) => {
+    setHeadingFocus(null);
+    navigate({ session: null, event: null, context: null, ...Object.fromEntries(replayKeys.map(key => [key, null])) });
+    setToast({ message: removalNotice(result.removed.length) });
+    void changed().then(() => requestAnimationFrame(() => { if (!document.activeElement || document.activeElement === document.body) searchInput.focus(); }));
+  };
+  // The file that differs from a kept copy is indexed once that copy is removed, so each sentence about one links to it.
+  const keptHref = (id: string) => { const next = new URLSearchParams(listQuery()); next.set("session", id); return `?${next}`; };
+  const openKept = (event: MouseEvent, id: string) => { if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return; event.preventDefault(); navigate({ session: id, event: null, context: null }); };
   // Ungrouping acts at once and offers Undo in the toast. A group ungrouped while that toast still shows joins it, so a
   // quick second click on the row that slid under the pointer is undone together with the first. Undo re-creates each
   // group through the same POST the dialog uses, keeping its id, so a workspace URL selecting it works again.
@@ -276,10 +289,10 @@ export function App() {
     <Sidebar catalog={catalog()} indexing={indexing()} refreshing={refreshing()} params={params()} navigate={navigate} group={() => setGroupOpen(true)} refresh={() => void refresh()} close={() => setNavOpen(false)} hidden={mobile() && !navOpen()} />
     <main class="main-shell" id="main-content"><header class="topbar"><div class="breadcrumbs"><button class="mobile-menu icon-button" aria-label="Open workspace navigation" onClick={() => setNavOpen(true)}><Icon name="menu" /></button><Icon name="box" size={16} /><span>Flight recorder</span><span class="breadcrumb-divider">/</span><strong>{currentWorkspace()?.name || (params().get("bookmarked") ? "Bookmarked" : "All workspaces")}</strong></div><div class="topbar-actions"><Show when={catalog()?.demo}><span class="demo-label">DEMO MODE</span></Show><Show when={catalog() && !catalog()!.indexedAt}><span class="indexing-state" role="status"><span class="live-dot" />{indexing()?.phase === "upgrading" ? "Upgrading index…" : "Indexing recordings…"}</span></Show><span class={['connection-state', { disconnected: !connected() }]}><span class="live-dot" />{connected() ? "Connected locally" : "Reconnecting…"}</span><button class="icon-button" ref={helpButton} aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)" onClick={() => setHelp(value => !value)}><Icon name="keyboard" size={18} /></button></div></header>
       <Show when={error()}><div class="error-banner" role="alert"><Icon name="alert" size={16} />{error()}<button class="text-button" onClick={changed}>Retry</button></div></Show>
-      <Show when={catalog()?.warnings}><div class="warning-banner"><Icon name="alert" size={14} />{catalog()!.warnings} unreadable records or sources were skipped. Other recordings are available.</div></Show>
+      <Show when={catalog()?.warnings ? catalog() : null}>{current => <div class="warning-banner"><Icon name="alert" size={14} /><p>{indexWarnings(current()).join(" ")}<For each={current().keptConflicts.slice(0, 3)}>{(id, index) => <> <a href={keptHref(id)} onClick={event => openKept(event, id)}>{current().keptConflicts.length === 1 ? "Open the kept recording" : `Open kept recording ${index() + 1}`}</a></>}</For></p></div>}</Show>
       <div class={['content-shell', { 'library-collapsed': libraryCollapsed() }]} style={{ '--library-width': libraryWidth() === undefined ? undefined : `${libraryWidth()}px` }}><Library catalog={catalog()} page={page()} usageCurrent={usageScope(pageQuery()) === usageScope(listQuery())} pending={pending()} params={params()} navigate={navigate} query={query()} setQuery={setQuery} searchRef={element => searchInput = element} focusReplay={id => setHeadingFocus(id ? { id, from: document.activeElement } : null)} />
         <Show when={params().get("session") && !libraryCollapsed()}><LibraryDivider resize={setLibraryWidth} /></Show>
-        <Show when={params().get("session")} keyed>{id => <ReplayPanel id={id} session={session()} revision={revision()} anchor={params().get("event") || ""} params={params()} navigate={navigate} traversal={traversal} changed={changed} close={closeReplay} notify={notify} libraryCollapsed={libraryCollapsed()} toggleLibrary={() => setLibraryCollapsed(value => !value)} overviewVisible={overviewVisible()} toggleOverview={() => setOverviewVisible(value => !value)} />}</Show>
+        <Show when={params().get("session")} keyed>{id => <ReplayPanel id={id} session={session()} revision={revision()} anchor={params().get("event") || ""} params={params()} navigate={navigate} traversal={traversal} changed={changed} close={closeReplay} removed={removed} notify={notify} libraryCollapsed={libraryCollapsed()} toggleLibrary={() => setLibraryCollapsed(value => !value)} overviewVisible={overviewVisible()} toggleOverview={() => setOverviewVisible(value => !value)} />}</Show>
       </div>
     </main>
     <Show when={dialogOpen()}><WorkspaceDialog catalog={catalog()!} onClose={() => setGroupOpen(false)} onSaved={changed} onUngrouped={ungrouped}><Toast notice={toast()} hold={setToastHeld} /></WorkspaceDialog></Show>

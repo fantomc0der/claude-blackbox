@@ -86,8 +86,11 @@
   .end-dot { background: var(--muted); box-shadow: 0 0 0 5px var(--accent-dim); }
   .load-events { border-color: var(--line); background: var(--light-inset); }
   .new-events { box-shadow: 0 4px 24px var(--light-shadow); }
-  .workspace-dialog { background: var(--surface); border-color: var(--line); box-shadow: 0 30px 130px #26282533; }
-  .workspace-dialog::backdrop, .nav-scrim { background: #26282566; }
+  .workspace-dialog, .confirm-dialog { background: var(--surface); border-color: var(--line); box-shadow: 0 30px 130px #26282533; }
+  .workspace-dialog::backdrop, .confirm-dialog::backdrop, .nav-scrim { background: #26282566; }
+  .recording-plain { color: var(--light-warning); }
+  .secondary-button.danger-button { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 55%, transparent); }
+  .secondary-button.danger-button:hover:not(:disabled) { border-color: var(--danger); background: var(--light-error-surface); }
   .error-banner { color: var(--danger); background: var(--light-error-surface); border-color: var(--light-error-line); }
   .warning-banner { color: var(--light-warning); background: var(--light-warning-surface); border-color: var(--light-error-line); }
   .toast { color: var(--text); background: var(--surface); border-color: var(--light-line-strong); box-shadow: 0 6px 35px var(--light-shadow); }

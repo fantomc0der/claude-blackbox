@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, flush, For, Match, Show, Switch, untrack } from "solid-js";
-import type { ContentBlock, EventPage, FindMatches, ReplayEvent, Session, SessionFamily, SessionSummary, SummaryRecord } from "../../shared/types";
+import type { ContentBlock, EventPage, FindMatches, RemovedRecording, ReplayEvent, Session, SessionFamily, SessionSummary, SummaryRecord } from "../../shared/types";
 import { stripAnsi } from "../../shared/ansi";
 import { isAbort, request } from "../lib/api";
 import { contentToText, getToolInput, isApiError, isRecord, isToolResultEvent, requestMessageRuns, toolPreview, truncate } from "../lib/content";
@@ -13,6 +13,7 @@ import { withSelectedOption } from "../lib/filter-options";
 import { Icon } from "./icon";
 import { EventCard, type SubagentNavigation } from "./event-card";
 import { SubagentDialog } from "./subagent-dialog";
+import { RecordingNotices } from "./recording-notices";
 import { SessionFamilyNavigation } from "./session-family";
 import { ReplayTimeline } from "./replay-timeline";
 import { OverviewFiles } from "./overview-files";
@@ -101,7 +102,7 @@ function Provenance(props: { session: Session }) {
   </p>;
 }
 
-export function ReplayPanel(props: { id: string; session: Session | null; revision: number; anchor: string; params: URLSearchParams; navigate: Navigate; traversal: () => boolean; changed: () => void; close: () => void; notify: (message: string) => void; libraryCollapsed: boolean; toggleLibrary: () => void; overviewVisible: boolean; toggleOverview: () => void }) {
+export function ReplayPanel(props: { id: string; session: Session | null; revision: number; anchor: string; params: URLSearchParams; navigate: Navigate; traversal: () => boolean; changed: () => void; close: () => void; removed: (result: RemovedRecording) => void; notify: (message: string) => void; libraryCollapsed: boolean; toggleLibrary: () => void; overviewVisible: boolean; toggleOverview: () => void }) {
   let scroll!: HTMLDivElement;
   const initialFilters = untrack(() => replayFilters(props.params));
   const [kind, setKind] = createSignal(initialFilters.kind);
@@ -715,6 +716,8 @@ export function ReplayPanel(props: { id: string; session: Session | null; revisi
                 <dt>First recorded</dt><dd>{dateTime(session().startedAt)}</dd>
                 <dt>Last recorded</dt><dd>{dateTime(session().updatedAt)}</dd>
                 <dt>Original transcript</dt><dd class="mono">{session().source}</dd>
+                <Show when={session().missingSince}>{since => <><dt>File</dt><dd>No longer on disk. Blackbox has kept its copy since {dateTime(since())}.</dd></>}</Show>
+                <Show when={session().degradedCount}>{count => <><dt>Plain records</dt><dd>{tokenCount(count())} stored without interpretation</dd></>}</Show>
                 <dt>Source type</dt><dd>{session().isAgent ? "Subagent recording" : "Main recording"}</dd>
               </dl>
               <Show when={session().usage.requests}><TokenBreakdown usage={session().usage} /><UsageNote usage={session().usage} recorded={session().recordedCost} /></Show>
@@ -727,6 +730,7 @@ export function ReplayPanel(props: { id: string; session: Session | null; revisi
           <button class="layout-button overview-toggle" aria-expanded={props.overviewVisible ? "true" : "false"} aria-controls="recording-overview" onClick={props.toggleOverview}>{props.overviewVisible ? "Hide overview" : "Show overview"}</button>
         </div>
       </div>
+      <Show when={props.session}>{session => <RecordingNotices session={session()} removed={props.removed} notify={props.notify} />}</Show>
       <Show when={props.session}>{session => <SessionFamilyNavigation session={session()} family={family()} pending={familyPending()} error={familyError()} retry={() => setFamilyRetry(value => value + 1)} href={href} follow={followSession} open={openSession} preview={setPreviewId} />}</Show>
     </header>
     <div class="replay-controls">

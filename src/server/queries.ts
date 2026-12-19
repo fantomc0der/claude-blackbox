@@ -864,9 +864,10 @@ export class RecordingQueries {
         facetsLimited: models.limited || tools.limited || efforts.length > facetLimit || versions.limited,
       };
     }
-    const totals = this.db.query<{ sessions: number; messages: number; tools: number; errors: number; malformedLines: number; unrecognizedRecords: number; degradedRecords: number; keptRecordings: number }, []>(
+    const totals = this.db.query<{ sessions: number; messages: number; tools: number; errors: number; malformedLines: number; malformedRecordings: number; unrecognizedRecords: number; degradedRecords: number; degradedRecordings: number; keptRecordings: number }, []>(
       `SELECT count(*) AS sessions,coalesce(sum(messages),0) AS messages,coalesce(sum(tools),0) AS tools,coalesce(sum(errors),0) AS errors,coalesce(sum(warnings),0) AS malformedLines,coalesce(sum(unrecognized),0) AS unrecognizedRecords,
-        coalesce(sum(degraded),0) AS degradedRecords,coalesce(sum(missing_since!=''),0) AS keptRecordings FROM sessions`).get()!;
+        coalesce(sum(degraded),0) AS degradedRecords,coalesce(sum(missing_since!=''),0) AS keptRecordings,
+        coalesce(sum(warnings>0),0) AS malformedRecordings,coalesce(sum(degraded>0),0) AS degradedRecordings FROM sessions`).get()!;
     const sources = this.db.query<{ cwd: string; count: number; mainCount: number }, []>("SELECT cwd,count(*) AS count,sum(CASE WHEN agent=0 THEN 1 ELSE 0 END) AS mainCount FROM sessions GROUP BY cwd ORDER BY count(*) DESC").all();
     const groups = this.groups();
     if (!this.workspaceUsage) {

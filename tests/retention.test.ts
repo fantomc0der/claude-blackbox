@@ -152,6 +152,25 @@ test("a kept recording stays a move candidate only for a file that holds all of 
   expect([stored(recorder, id), marked(recorder, id)]).toEqual([3, 2]);
 });
 
+test("a file deleted between being listed and being read is kept by the next scan and never reported as unreadable", async () => {
+  const setup = await fixture();
+  const file = await setup.write("session-a", [record("Deleted while the scan ran")]);
+  const recorder = await setup.open();
+  const id = all(recorder)[0].id;
+  await appendFile(file, setup.lines([record("Appended before the delete")]));
+  const fs = await import("node:fs/promises");
+  const status = fs.stat;
+  const racing = spyOn(fs, "stat").mockImplementation((async (path: string) => { if (String(path).endsWith("session-a.jsonl")) await rm(file, { force: true }); return status(path); }) as typeof fs.stat);
+  const warned = spyOn(console, "warn").mockImplementation(() => {});
+  try { await recorder.scan(); } finally { racing.mockRestore(); }
+  expect(warned).not.toHaveBeenCalled();
+  warned.mockRestore();
+  expect(await recorder.queries.catalog()).toMatchObject({ unreadableSources: 0, warnings: 0, sessions: 1 });
+  await recorder.scan();
+  expect(recorder.queries.getSession(id)).toMatchObject({ eventCount: 1, title: "Deleted while the scan ran" });
+  expect(recorder.queries.getSession(id)!.missingSince).not.toBe("");
+});
+
 test("a missing projects directory stamps nothing and loses nothing, and its return re-reads nothing", async () => {
   const setup = await fixture();
   await setup.write("session-a", [record("Survive the unplugged drive"), request("drive-reply")]);
