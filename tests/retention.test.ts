@@ -198,9 +198,10 @@ test("an interrupted scan stamps nothing", async () => {
   await rm(file);
   const fs = await import("node:fs/promises");
   const status = fs.stat;
-  // Closing as the first file is checked stops the walk before the next, as a shutdown during a long index does.
+  // Closing as the first file is checked, whichever the directory lists first, stops the walk before the next, as a
+  // shutdown during a long index does.
   let closing: Promise<void> | undefined;
-  const stopping = spyOn(fs, "stat").mockImplementation(((path: string) => { if (String(path).endsWith("session-b.jsonl")) closing ??= recorder.close(); return status(path); }) as typeof fs.stat);
+  const stopping = spyOn(fs, "stat").mockImplementation(((path: string) => { if (String(path).endsWith(".jsonl")) closing ??= recorder.close(); return status(path); }) as typeof fs.stat);
   try { await recorder.scan(); } finally { stopping.mockRestore(); }
   await closing;
   const reopened = await setup.open({ scan: false });
