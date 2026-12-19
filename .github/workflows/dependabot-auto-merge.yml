@@ -97,7 +97,7 @@ jobs:
           }
 
           sweep_pr() {
-            local pr=$1 info sha ours commits current foreign types
+            local pr=$1 info sha ours commits current foreign messages entries types
 
             info=$(gh api "repos/$REPO/pulls/$pr")
             sha=$(jq -r '.head.sha' <<<"$info")
@@ -138,12 +138,19 @@ jobs:
               return 0
             fi
 
-            # Dependabot records each dependency's update type in the commit
-            # message. Every one must be a patch or minor update, and an update
-            # with no recorded type is not assumed to be safe.
-            types=$(jq -r '.[] | select(.dependabot) | .message' <<<"$commits" \
-              | sed -n 's/^[[:space:]]*update-type:[[:space:]]*//p')
-            if [ -z "$types" ] || grep -qvxE 'version-update:semver-(patch|minor)' <<<"$types"; then
+            # Dependabot lists every dependency it updates in the commit
+            # message and records an update type for most of them, but not all:
+            # an indirect dependency gets none. An update with no recorded type
+            # is not assumed to be safe, so there must be one type for each
+            # listed dependency, and every one must be a patch or minor update.
+            messages=$(jq -r '.[] | select(.dependabot) | .message' <<<"$commits")
+            entries=$(grep -cE '^[[:space:]]*-[[:space:]]+dependency-name:' <<<"$messages" || true)
+            types=$(sed -n 's/^[[:space:]]*update-type:[[:space:]]*//p' <<<"$messages")
+            if [ -z "$types" ] || [ "$(grep -c . <<<"$types")" -ne "$entries" ]; then
+              echo "#$pr: left for a person, Dependabot recorded no update type for at least one of its dependencies."
+              return 0
+            fi
+            if grep -qvxE 'version-update:semver-(patch|minor)' <<<"$types"; then
               echo "#$pr: left for a person, it is not only patch and minor updates."
               return 0
             fi
