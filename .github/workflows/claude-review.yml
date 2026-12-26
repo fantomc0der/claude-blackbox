@@ -82,7 +82,7 @@ jobs:
             sleep 20
           done
       - id: claude
-        uses: anthropics/claude-code-action@v1.0.296
+        uses: anthropics/claude-code-action@v1.0.298
         env:
           # Headless runs end when the main conversation stops. A review that
           # hands its work to background subagents or background commands and
@@ -124,7 +124,7 @@ jobs:
             - Solid 2 (`solid-js` and `@solidjs/web` pinned to the same prerelease, with a matching compiler plugin): split compute/apply effects, `onSettled`, keyed lists, and renderer-owned JSX types. Flag Solid 1 idioms and imports.
             - Privacy: no telemetry, remote fonts or assets, cloud calls, or real transcript fixtures. Tests use synthetic data only.
             - Desktop (`src-tauri`, `scripts/build-sidecar.ts`): Rust stays a lifecycle wrapper with no recorder, HTTP, SQLite, or UI logic. Navigation stays limited to the exact `127.0.0.1:<port>` origin, `src-tauri/capabilities` grants no extra native APIs to the page, the sidecar is stopped on quit, exit, and update install, and the target-triple mapping matches the release matrix. UI assets must resolve in both source and `Bun.isStandaloneExecutable` modes.
-            - CI and releases (`.github/workflows`, `scripts/release.ts`, `scripts/release-workflow.ts`): least-privilege permissions, the same pinned Bun version everywhere, `bun.lock` as the only JavaScript lockfile, generated output (`dist`, `src-tauri/binaries`, `src-tauri/gen`, `src-tauri/target`) kept out of git, the check names required by `dependabot-auto-merge.yml` still matching the jobs in `ci.yml`, versions kept in sync across `package.json`, `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml`, and the protected-`main` release flow and per-platform bundle choices recorded in CLAUDE.md.
+            - CI and releases (`.github/workflows`, `scripts/release.ts`, `scripts/release-workflow.ts`): least-privilege permissions, the same pinned Bun version everywhere, `bun.lock` as the only JavaScript lockfile, generated output (`dist`, `src-tauri/binaries`, `src-tauri/gen`, `src-tauri/target`) kept out of git, the CI job names that the ruleset on `main` requires (`app`, `e2e`, and `desktop (<os>)` for `ubuntu-22.04`, `macos-latest`, and `windows-latest`) left as they are, because a renamed job strands every pull request and no workflow lists those names, the `Dependabot Auto-Merge` sweep kept off pull request triggers with nothing from a pull request checked out and every change pinned to a head SHA it read from the API, the `dependency-maintenance/scheduled-` branch prefix kept identical in `dependabot-fix.yml` and `dependabot-auto-merge.yml`, versions kept in sync across `package.json`, `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml`, and the protected-`main` release flow and per-platform bundle choices recorded in CLAUDE.md.
             - Tests: behavior changes need coverage in `tests/` (Bun unit tests) or `e2e/` (Bun-run Playwright against Edge). Check that the tests actually exercise the changed behavior.
 
             Tracking comment format:

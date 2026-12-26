@@ -14,6 +14,9 @@ jobs:
       pull-requests: write
     env:
       BUN_VERSION: 1.4.2
+      # The Dependabot Auto-Merge sweep recognizes the maintenance pull request
+      # by this branch prefix, so change it in both workflows together.
+      MAINTENANCE_PREFIX: dependency-maintenance/scheduled-
     steps:
       - name: Checkout main
         uses: actions/checkout@v7
@@ -49,10 +52,18 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.PR_AUTOMATION_PAT }}
           REPO: ${{ github.repository }}
+          # A maintenance pull request normally merges within minutes, and the
+          # Dependabot Auto-Merge sweep brings one that fell behind main up to
+          # date within a day, so one still open after this long is stuck. The
+          # limit is shorter than the weekly interval, so the scheduled run
+          # after a stuck pull request always reports it.
+          STALE_AFTER_DAYS: 2
         run: |
           set -euo pipefail
-          alerts=$(gh api --paginate "repos/$REPO/dependabot/alerts" \
-            --jq '[.[] | select(.state == "open")] | length')
+          # With --paginate, gh runs the --jq filter on each page and prints one
+          # result per page, so the per-page counts are added up here.
+          alerts=$(gh api --paginate "repos/$REPO/dependabot/alerts?state=open&per_page=100" \
+            --jq 'length' | awk '{ total += $1 } END { print total + 0 }')
           outdated_output=$(bun outdated 2>&1 || true)
           outdated=$(printf '%s\n' "$outdated_output" | awk -F'|' '
             NF >= 5 {
@@ -62,11 +73,30 @@ jobs:
             }
             END { print count + 0 }
           ')
-          existing=$(gh pr list --repo "$REPO" --state open \
-            --search 'in:title [DEPENDENCY-MAINTENANCE]' \
-            --json number --jq 'length')
+          # A title search would also match any pull request whose title
+          # mentions dependency maintenance, from a fork included, so earlier
+          # maintenance pull requests are found by the branch this workflow
+          # gives them.
+          open_prs=$(gh api --paginate "repos/$REPO/pulls?state=open&base=main&per_page=100" \
+            | jq -s --arg repo "$REPO" --arg prefix "$MAINTENANCE_PREFIX" '
+              [.[][] | select(.head.repo.full_name == $repo and (.head.ref | startswith($prefix)))
+                | {number, created_at}]')
+          existing=$(jq 'length' <<<"$open_prs")
           echo "alert_count=$alerts" >> "$GITHUB_OUTPUT"
           echo "outdated_count=$outdated" >> "$GITHUB_OUTPUT"
+
+          # No new maintenance starts while an earlier pull request is open, so
+          # a stuck one must fail this run instead of letting it skip quietly.
+          stale=$(jq -r --argjson days "$STALE_AFTER_DAYS" '
+            .[] | select(now - (.created_at | fromdateiso8601) > $days * 86400)
+            | "#\(.number), opened \(.created_at),"' <<<"$open_prs")
+          if [ -n "$stale" ]; then
+            while IFS= read -r pr; do
+              echo "::error::Maintenance pull request $pr has been open for more than $STALE_AFTER_DAYS days, and no dependency maintenance starts while it is open. Merge it, or close it so the next run rebuilds it from current main."
+            done <<<"$stale"
+            exit 1
+          fi
+
           if { [ "$alerts" -gt 0 ] || [ "$outdated" -gt 0 ]; } && [ "$existing" -eq 0 ]; then
             echo "should_run=true" >> "$GITHUB_OUTPUT"
             echo "Found $outdated outdated Bun package(s) and $alerts unresolved alert(s)."
@@ -78,7 +108,7 @@ jobs:
       - name: Create maintenance branch
         if: steps.status.outputs.should_run == 'true'
         run: |
-          branch="dependency-maintenance/scheduled-${{ github.run_id }}"
+          branch="${MAINTENANCE_PREFIX}${{ github.run_id }}"
           git checkout -b "$branch"
           echo "BRANCH=$branch" >> "$GITHUB_ENV"
 
@@ -90,7 +120,7 @@ jobs:
 
       - name: Update Bun dependencies and resolve remaining alerts with Claude
         if: steps.status.outputs.should_run == 'true'
-        uses: anthropics/claude-code-action@v1.0.296
+        uses: anthropics/claude-code-action@v1.0.298
         env:
           ALERT_COUNT: ${{ steps.status.outputs.alert_count }}
           OUTDATED_COUNT: ${{ steps.status.outputs.outdated_count }}
