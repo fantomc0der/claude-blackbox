@@ -62,6 +62,9 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run || 'false' }}
         run: |
           set -euo pipefail
+          # A function called in `$(...)` stops at its first failed command
+          # too, so a check that breaks off is never taken for one that passed.
+          shopt -s inherit_errexit
 
           act() {
             if [ "$DRY_RUN" = "true" ]; then
@@ -99,8 +102,108 @@ jobs:
             fi
           }
 
+          # Succeeds when Cargo would take the second version in place of the
+          # first without being asked: the leftmost part that is not zero is
+          # the same in both. Below 1.0 that is the minor version, and below
+          # 0.1 every version stands alone.
+          compatible() {
+            local version='^v?([0-9]+)(\.([0-9]+))?(\.([0-9]+))?$' major minor
+
+            [[ $1 =~ $version ]] || return 1
+            major=$((10#${BASH_REMATCH[1]})) minor=$((10#${BASH_REMATCH[3]:-0}))
+            [[ $2 =~ $version ]] || return 1
+            if [ "$major" -gt 0 ]; then
+              [ "$((10#${BASH_REMATCH[1]}))" -eq "$major" ]
+            elif [ "$minor" -gt 0 ]; then
+              [ "$((10#${BASH_REMATCH[1]}))" -eq 0 ] && [ "$((10#${BASH_REMATCH[3]:-0}))" -eq "$minor" ]
+            else
+              return 1
+            fi
+          }
+
+          # Prints why the updates in Dependabot's commit messages are not all
+          # ones Cargo calls compatible, and nothing when they are.
+          #
+          # Dependabot lists each dependency it updates as a `- dependency-name:`
+          # entry with a `dependency-version:` and an `update-type:`, and it
+          # names the type by plain semantic versioning: 0.3 to 0.4 is "minor"
+          # and 0.0.3 to 0.0.4 is "patch". For Cargo both are breaking. So a
+          # minor update counts only from 1.0 on, and a patch update only from
+          # 0.1 on. An entry with no type (an indirect dependency gets none)
+          # or no version is not assumed to be safe.
+          #
+          # The recorded version is not always the one the pull request sets,
+          # so every "from X to Y" Dependabot wrote is held to the same rule.
+          # The rule is the same for crates and actions.
+          not_compatible() {
+            local messages=$1 entries name version type pairs old new
+            local plain='^v?([0-9]+)(\.([0-9]+))?(\.[0-9]+)?$'
+
+            entries=$(awk '
+              function value(line) {
+                sub(/^[^:]*:[ \t]*/, "", line)
+                gsub(/^["\047]|["\047]?[ \t\r]*$/, "", line)
+                return line
+              }
+              function entry() {
+                if (name != "") print name "\t" (version == "" ? "-" : version) "\t" (type == "" ? "-" : type)
+                name = ""; version = ""; type = ""
+              }
+              /^[ \t]*-[ \t]+dependency-name:/ { entry(); name = value($0); next }
+              name != "" && /^[ \t]+dependency-version:/ { version = value($0); next }
+              name != "" && /^[ \t]+update-type:/ { type = value($0); next }
+              /^[^ \t]/ { entry() }
+              END { entry() }' <<<"$messages")
+            if [ -z "$entries" ]; then
+              echo "Dependabot's commits list no dependency"
+              return 0
+            fi
+            while IFS=$'\t' read -r name version type; do
+              case "$type" in
+                version-update:semver-patch | version-update:semver-minor) ;;
+                -)
+                  echo "Dependabot recorded no update type for $name"
+                  return 0
+                  ;;
+                *)
+                  echo "$name is a ${type#version-update:semver-} update"
+                  return 0
+                  ;;
+              esac
+              if ! [[ $version =~ $plain ]]; then
+                echo "Dependabot recorded no plain version for $name"
+                return 0
+              fi
+              if [ "$((10#${BASH_REMATCH[1]}))" -gt 0 ]; then
+                continue
+              fi
+              if [ "$type" = "version-update:semver-minor" ]; then
+                echo "$name goes to $version, and below 1.0 Cargo treats a new minor version as a breaking change"
+                return 0
+              fi
+              if [ "$((10#${BASH_REMATCH[3]:-0}))" -eq 0 ]; then
+                echo "$name goes to $version, and below 0.1 Cargo treats every new version as a breaking change"
+                return 0
+              fi
+            done <<<"$entries"
+
+            pairs=$(grep -oE ' from [^[:space:]]+ to [^[:space:]]+' <<<"$messages" || true)
+            if [ -z "$pairs" ]; then
+              echo "Dependabot's commits name no versions"
+              return 0
+            fi
+            while read -r _ old _ new; do
+              # A sentence ends in a full stop, a version does not.
+              new=${new%.}
+              if ! compatible "$old" "$new"; then
+                echo "$old to $new is not an update Cargo calls compatible"
+                return 0
+              fi
+            done <<<"$pairs"
+          }
+
           sweep_pr() {
-            local pr=$1 info sha ours commits current foreign messages entries types behind
+            local pr=$1 info sha ours commits current foreign messages reason behind
 
             info=$(gh api "repos/$REPO/pulls/$pr")
             sha=$(jq -r '.head.sha' <<<"$info")
@@ -141,20 +244,10 @@ jobs:
               return 0
             fi
 
-            # Dependabot lists every dependency it updates in the commit
-            # message and records an update type for most of them, but not all:
-            # an indirect dependency gets none. An update with no recorded type
-            # is not assumed to be safe, so there must be one type for each
-            # listed dependency, and every one must be a patch or minor update.
             messages=$(jq -r '.[] | select(.dependabot) | .message' <<<"$commits")
-            entries=$(grep -cE '^[[:space:]]*-[[:space:]]+dependency-name:' <<<"$messages" || true)
-            types=$(sed -n 's/^[[:space:]]*update-type:[[:space:]]*//p' <<<"$messages")
-            if [ -z "$types" ] || [ "$(grep -c . <<<"$types")" -ne "$entries" ]; then
-              echo "#$pr: left for a person, Dependabot recorded no update type for at least one of its dependencies."
-              return 0
-            fi
-            if grep -qvxE 'version-update:semver-(patch|minor)' <<<"$types"; then
-              echo "#$pr: left for a person, it is not only patch and minor updates."
+            reason=$(not_compatible "$messages")
+            if [ -n "$reason" ]; then
+              echo "#$pr: left for a person, $reason."
               return 0
             fi
 
