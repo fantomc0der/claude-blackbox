@@ -97,8 +97,8 @@ test("an upgrade reports its own phase, lets the server answer between recording
   finally { clock.mockRestore(); clearInterval(turn); }
   const upgrade = seen.filter(progress => progress.phase === "upgrading");
   expect(seen.findIndex(progress => progress.phase === "discovering")).toBe(upgrade.length);
-  // Versions 18 and 19 each read the three recordings, and version 19 skips the one version 18 marked.
-  expect(upgrade.map(({ checked, total }) => [checked, total])).toEqual([[0, 0], [0, 6], [1, 6], [2, 6], [3, 6], [3, 5], [4, 5], [5, 5]]);
+  // Versions 18, 19, and 20 each read the three recordings, and versions 19 and 20 skip the one version 18 marked.
+  expect(upgrade.map(({ checked, total }) => [checked, total])).toEqual([[0, 0], [0, 9], [1, 9], [2, 9], [3, 9], [3, 7], [4, 7], [5, 7], [5, 7], [6, 7], [7, 7]]);
   expect(upgrade.at(-1)!.turns).toBeGreaterThan(upgrade[1].turns);
   expect(storedVersion(recorder)).toBe(indexVersion);
   expect(recorder.indexing.phase).toBe("idle");

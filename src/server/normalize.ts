@@ -1,6 +1,6 @@
 import { stripAnsi } from "../shared/ansi";
 import { resultDecision } from "../shared/decisions";
-import { apiRetry, noteFiling } from "../shared/records";
+import { apiRetry, noteFiling, recordedTime } from "../shared/records";
 import type { ContentBlock, ReplayEvent } from "../shared/types";
 
 export function object(value: unknown): Record<string, unknown> {
@@ -159,7 +159,31 @@ function relocatedCwd(type: string, raw: Record<string, unknown>): string {
   return type === "relocated" ? string(raw.relocatedCwd) : "";
 }
 
+/**
+ * A record as the index and the replay read it. Total: a record whose shape `read()` cannot follow is returned as a
+ * plain record, marked `degraded`, instead of an error, because a stored record is read again whenever it is shown and
+ * one unexpected field must never stop a recording from being indexed or replayed.
+ */
 export function normalize(raw: Record<string, unknown>, sourceId: string, offset: number, sequence: number, transcript?: TranscriptTexts): ReplayEvent {
+  try { return read(raw, sourceId, offset, sequence, transcript); }
+  catch { return plainEvent(raw, sourceId, offset, sequence); }
+}
+
+// What can be said of any object without following its shape: its type and time when they are readable, the ids the
+// replay links by, and whatever text can still be collected for search. It has no blocks, so it counts as no message,
+// tool call, or error, and the replay shows it under All events with its raw record.
+function plainEvent(raw: Record<string, unknown>, sourceId: string, offset: number, sequence: number): ReplayEvent {
+  let text = "";
+  try { text = searchable(raw); } catch { /* a record nested too deeply to walk is still stored and shown raw */ }
+  return {
+    id: `${sourceId}-${offset}`, sequence, offset, type: string(raw.type) || "unknown", role: "system",
+    timestamp: recordedTime(raw.timestamp), blocks: [], text, category: "system", toolNames: [], error: false, decision: null,
+    parentId: string(raw.parentUuid) || undefined, uuid: string(raw.uuid) || undefined, cwd: string(raw.cwd) || undefined,
+    agentId: string(raw.agentId) || undefined, raw, degraded: true,
+  };
+}
+
+function read(raw: Record<string, unknown>, sourceId: string, offset: number, sequence: number, transcript?: TranscriptTexts): ReplayEvent {
   const message = object(raw.message);
   const type = string(raw.type) || "unknown";
   const role = (type === "user" || type === "assistant") && raw.isMeta !== true && raw.isCompactSummary !== true ? type : "system";
@@ -185,8 +209,7 @@ export function normalize(raw: Record<string, unknown>, sourceId: string, offset
   }
   const tools = blocks.filter(block => block.type === "tool_use");
   const hasTools = blocks.some(block => block.type === "tool_use" || block.type === "tool_result");
-  const hasText = blocks.some(block => block.type === "text" && block.text?.trim());
-  const stamp = typeof raw.timestamp === "number" ? raw.timestamp : Date.parse(string(raw.timestamp));
+  const hasText = blocks.some(block => block.type === "text" && string(block.text).trim());
   // A result Claude Code marked `is_error` because the user, a permission rule, a hook, or the auto mode classifier
   // stopped the tool, or because the call was interrupted or cancelled, records a decision, not a failure; only the
   // remaining `is_error` results, error-level records, and API error turns are errors. Claude Code's API retry banner is
@@ -198,7 +221,7 @@ export function normalize(raw: Record<string, unknown>, sourceId: string, offset
     offset,
     type,
     role,
-    timestamp: Number.isFinite(stamp) ? new Date(stamp).toISOString() : "",
+    timestamp: recordedTime(raw.timestamp),
     blocks,
     text,
     category: role === "system" ? "system" : isStandIn(raw) || isInterruptionMarker(raw, blocks) ? "synthetic" : isHiddenReasoning(blocks) ? "hidden" : hasText ? "message" : hasTools ? "tool" : "thinking",
@@ -225,6 +248,7 @@ function plainValues(value: unknown): string {
 
 export function displayText(blocks: ContentBlock[]): string {
   return stripAnsi(blocks.map(block => {
+    if (!block || typeof block !== "object") return typeof block === "string" ? block : "";
     if (block.type === "text") return string(block.text);
     if (block.type === "thinking") return string(block.thinking);
     if (block.type === "tool_use") return plainValues(block.input);
@@ -289,7 +313,7 @@ export function promptLine(recorded: string): PromptLine | null {
 
 export function promptTitle(event: ReplayEvent): string {
   if (event.role !== "user") return "";
-  const line = promptLine(event.blocks.filter(block => block.type === "text").map(block => block.text || "").join(" "));
+  const line = promptLine(event.blocks.filter(block => block.type === "text").map(block => string(block.text)).join(" "));
   // A slash command without arguments names nothing the picker would title a session by.
   return line && !line.bare ? line.text : "";
 }

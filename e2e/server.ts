@@ -513,7 +513,9 @@ await writeFile(join(folder, "format-versions.jsonl"), [
   { type: "future-record", sessionId: "format-versions", version: "2.1.302" },
 ].map(record => JSON.stringify(record)).join("\n") + "\n");
 export const recorder = await Recorder.open(data, resolve(".blackbox/e2e-state"));
-recorder.db.exec("DELETE FROM bookmarks; DELETE FROM groups;");
+// The state directory outlives a run. A recording an earlier run deleted the file of is kept in it, so it is cleared
+// here along with what the tests saved.
+recorder.db.exec("DELETE FROM bookmarks; DELETE FROM groups; DELETE FROM sessions WHERE missing_since!='';");
 recorder.watch(250);
 export const server = Bun.serve({ hostname: "127.0.0.1", port: 12003, idleTimeout: 60, fetch: createHandler({ recorder }) });
 const close = async () => { await server.stop(true); await recorder.close(); process.exit(0); };
