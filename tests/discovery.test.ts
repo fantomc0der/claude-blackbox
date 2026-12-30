@@ -176,7 +176,7 @@ test("version 5 indexes reclassify reasoning the API did not return", async () =
   const after = await setup.open();
   expect(after.queries.events(session.id, new URLSearchParams("kind=conversation")).items.map(event => event.sequence)).toEqual([0]);
   expect(after.queries.events(session.id, new URLSearchParams("kind=thinking")).total).toBe(0);
-  expect(after.db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version).toBe(21);
+  expect(after.db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version).toBe(22);
 });
 
 test("version 6 indexes clean terminal styling out of stored titles without rescanning recordings", async () => {
@@ -268,7 +268,7 @@ test("version 7 indexes re-index every recording and land on the current version
   const cwds = (id: string) => after.db.query<{ cwd: string }, [string]>("SELECT DISTINCT cwd FROM events WHERE session_id=?").all(id).map(row => row.cwd);
   expect(version()).toBe(7);
   await after.scan();
-  expect(version()).toBe(21);
+  expect(version()).toBe(22);
   // Every recording is re-read, whatever it holds, so a stale row an earlier build's predicate might have missed is gone too.
   expect(cwds(copied.id)).not.toContain("/synthetic/stale");
   expect(cwds(plain.id)).toEqual(["/synthetic/project"]);
@@ -376,7 +376,7 @@ test("version 18 indexes re-index only the recordings whose API request message 
   const cwds = (id: string) => after.db.query<{ cwd: string }, [string]>("SELECT DISTINCT cwd FROM events WHERE session_id=?").all(id).map(row => row.cwd);
   expect(version()).toBe(18);
   await after.scan();
-  expect(version()).toBe(21);
+  expect(version()).toBe(22);
   expect(cwds(sessions["Repeat the Fernhollow prompt"])).not.toContain("/synthetic/stale");
   expect([cwds(sessions["Answer once"]), cwds(sessions["Plain prompt"])]).toEqual([["/synthetic/stale"], ["/synthetic/stale"]]);
   expect(after.queries.matches(sessions["Repeat the Fernhollow prompt"], new URLSearchParams("kind=all&find=Fernhollow")).items.map(item => item.sequence)).toEqual([0]);
@@ -491,7 +491,7 @@ test("version 17 indexes re-index only the recordings that hold Claude Code's in
   expect(version()).toBe(17);
   expect([after.queries.getSession(interrupted.id)?.messageCount, categories(interrupted.id), prompts(interrupted.id)]).toEqual([3, ["message", "message", "message"], [0, 1, 2]]);
   await after.scan();
-  expect(version()).toBe(21);
+  expect(version()).toBe(22);
   expect([after.queries.getSession(interrupted.id)?.messageCount, categories(interrupted.id), prompts(interrupted.id)]).toEqual([2, ["message", "synthetic", "message"], [0, 2]]);
   expect(after.queries.getSession(interrupted.id)?.bookmarked).toBe(true);
   expect(cwds(interrupted.id)).toEqual(["/synthetic/project"]);
@@ -543,7 +543,7 @@ test("version 16 indexes count API errors and decisions in place and re-index on
   expect(version()).toBe(16);
   expect(after.queries.getSession(sessions["Deploy the release"])?.errorCount).toBe(1);
   await after.scan();
-  expect(version()).toBe(21);
+  expect(version()).toBe(22);
   for (const title of ["Deploy the release", "Run the batch", "Retry the request"]) expect(cwds(sessions[title])).toEqual(["/synthetic/project"]);
   expect(after.queries.getSession(sessions["Retry the request"])?.errorCount).toBe(0);
   // A decision an earlier build recognized keeps its flag and takes its new label from the stored record, unread.
@@ -609,7 +609,7 @@ test("version 16 indexes retitle recordings by Claude Code's title precedence wi
   expect(version()).toBe(16);
   expect(titles().agent).toBe("Release");
   await after.scan();
-  expect(version()).toBe(21);
+  expect(version()).toBe(22);
   expect(titles()).toEqual({ summarized: "Earlier work on the Larkspur parser", agent: "Release reviewer", renamed: "Custom", legacy: "Custom on a prompt", teammate: "Harbor teammate", plain: "Plain prompt" });
   expect(named()).toEqual({ summarized: 1, agent: 4, renamed: 3, legacy: 3, teammate: 4, plain: 0 });
   for (const id of Object.values(ids)) expect(cwds(id)).toEqual(["/synthetic/stale"]);
@@ -804,7 +804,7 @@ test("indexes below version 15 re-index every recording, whatever the replaced s
     expect(after.queries.getSession(sessions["Price the work"])).toMatchObject({ activeTime: from < 14 ? null : { durationMs: 90_000, turns: 1 },
       recordedCost: from < 13 ? null : { costUSD: 1.27, apiDurationMs: from < 14 ? null : 45_000, toolDurationMs: from < 14 ? null : 5_000 } });
     await after.scan();
-    expect(version()).toBe(21);
+    expect(version()).toBe(22);
     for (const id of Object.values(sessions)) expect(cwds(id)).not.toContain("/synthetic/stale");
     expect(after.queries.getSession(sessions["Price the work"])).toMatchObject({ bookmarked: true, activeTime: { durationMs: 90_000, turns: 1 },
       recordedCost: { costUSD: 1.27, apiDurationMs: 45_000, toolDurationMs: 5_000, models: { "claude-opus-5": { outputTokens: 300, costUSD: 1.27 } } } });
@@ -832,7 +832,7 @@ test("version 15 indexes fill the Claude Code version and unrecognized records i
   expect(version()).toBe(15);
   expect(after.queries.getSession(ids.formats)).toMatchObject({ version: "", unrecognizedCount: 0 });
   await after.scan();
-  expect(version()).toBe(21);
+  expect(version()).toBe(22);
   expect(after.queries.getSession(ids.formats)).toMatchObject({ bookmarked: true, version: "2.1.302", unrecognizedCount: 4 });
   expect(after.queries.getSession(ids.plain)).toMatchObject({ version: "2.1.278", unrecognizedCount: 0 });
   const catalog = await after.queries.catalog();
@@ -880,7 +880,7 @@ test("version 19 indexes take the record types version 20 recognizes off the unr
   const counted = async () => { const catalog = await after.queries.catalog(); return [catalog.unrecognizedRecords, catalog.unrecognizedKinds, ...["newer", "swept", "plain"].map(name => after.queries.getSession(ids[name])!.unrecognizedCount)]; };
   expect([version(), (await counted())[0]]).toEqual([19, 10]);
   await after.scan();
-  expect(version()).toBe(21);
+  expect(version()).toBe(22);
   expect(await counted()).toEqual([1, ["type:future-record"], 1, 0, 0]);
   // Nothing was read again: the stored records are the ones the earlier build wrote, the kept recording's included.
   expect(["newer", "swept", "plain"].map(name => cwds(ids[name]))).toEqual([["/synthetic/stale"], ["/synthetic/stale"], ["/synthetic/stale"]]);
@@ -889,7 +889,7 @@ test("version 19 indexes take the record types version 20 recognizes off the unr
   // The step guards itself, so running it again takes nothing more off.
   after.db.exec("PRAGMA user_version=19");
   await after.scan();
-  expect([version(), ...await counted()]).toEqual([21, 1, ["type:future-record"], 1, 0, 0]);
+  expect([version(), ...await counted()]).toEqual([22, 1, ["type:future-record"], 1, 0, 0]);
 });
 
 // A version 20 build named a folder by the working directory as a recording spelled it, on recordings and in groups.
@@ -936,7 +936,7 @@ test("version 20 indexes key every folder in place, kept recordings included, an
   expect([version(), keys(), held(), await grouped()]).toEqual([20, expected.keys, expected.held, expected.grouped]);
   expect(after.queries.list(new URLSearchParams({ workspace: "first", cwd: "C:/WORK/orbit" })).total).toBe(2);
   await after.scan();
-  expect([version(), keys(), held(), await grouped()]).toEqual([21, expected.keys, expected.held, expected.grouped]);
+  expect([version(), keys(), held(), await grouped()]).toEqual([22, expected.keys, expected.held, expected.grouped]);
   // No recording is lost to the merge: both spellings' recordings list under the group that kept the folder.
   expect(after.queries.list(new URLSearchParams({ workspace: "first" })).items.map(session => session.title).sort()).toEqual(["Lower prompt", "Posix prompt", "Posix slash prompt", "Upper prompt"]);
   expect(after.queries.list(new URLSearchParams({ workspace: "second" })).total).toBe(2);
@@ -949,7 +949,57 @@ test("version 20 indexes key every folder in place, kept recordings included, an
   // The step changes nothing on a second run.
   after.db.exec("PRAGMA user_version=20");
   await after.scan();
-  expect([version(), keys(), held(), await grouped()]).toEqual([21, expected.keys, expected.held, expected.grouped]);
+  expect([version(), keys(), held(), await grouped()]).toEqual([22, expected.keys, expected.held, expected.grouped]);
+});
+
+// A version 21 build filed a recording under the folder it was made in, a worktree's included.
+test("version 21 indexes file worktree recordings under their repository in place, kept recordings included, and leave groups as they are", async () => {
+  const setup = await fixture();
+  const made = (cwd: string, hour: number) => ({ cwd, timestamp: `2026-09-20T${hour}:00:00Z` });
+  const tree = "c:\\work\\harbor\\.claude\\worktrees\\feature\\src", named = "C:\\work\\harbor\\.claude\\worktrees\\agent-a1";
+  await setup.write("root", [record("Root prompt", made("C:\\work\\harbor", 12))]);
+  const swept = await setup.write("tree", [record("Tree prompt", made(tree, 13))]);
+  await setup.write("named", [record("Named prompt", made(named, 11))]);
+  await setup.write("lone", [record("Lone prompt", made("/work/tide/.claude/worktrees/agent-b2", 12))]);
+  await setup.write("plain", [record("Plain prompt", made("/work/notes", 12))]);
+  const before = await setup.open();
+  const ids = Object.fromEntries(before.queries.list(new URLSearchParams()).items.map(session => [session.title, session.id]));
+  before.queries.bookmark(ids["Tree prompt"], true);
+  // Claude Code deleted one worktree recording, which the index keeps as the only copy.
+  await rm(swept);
+  await before.scan();
+  // A group made before the change names one worktree's folder beside another folder.
+  before.queries.saveGroup({ id: "held", name: "Held", paths: [named, "/work/notes"] });
+  // The shape a version 21 build left: no root on a recording and no index on it.
+  before.db.exec("DROP INDEX sessions_root; ALTER TABLE sessions DROP COLUMN root; UPDATE events SET cwd='/synthetic/stale'; PRAGMA user_version=21");
+  await before.close();
+  const after = await setup.open({ scan: false });
+  const version = () => after.db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version;
+  const roots = () => Object.fromEntries(after.db.query<{ title: string; root: string }, []>("SELECT title, root FROM sessions").all().map(row => [row.title, row.root]));
+  const held = () => after.db.query<{ path: string; group_id: string }, []>("SELECT path, group_id FROM group_paths ORDER BY path").all().map(row => [row.path, row.group_id]);
+  const filed = async () => (await after.queries.catalog()).workspaces.map(workspace => [workspace.id, workspace.paths, workspace.count]).sort();
+  const expected = {
+    roots: { "Root prompt": "c:\\work\\harbor", "Tree prompt": "c:\\work\\harbor", "Named prompt": "c:\\work\\harbor", "Lone prompt": "/work/tide", "Plain prompt": "/work/notes" },
+    held: [["/work/notes", "held"], [named.toLowerCase(), "held"]],
+    // The worktree the group names stays in the group, the other follows its repository, and a repository recorded
+    // only in a worktree is a workspace named for the repository.
+    filed: [["/work/tide", ["/work/tide"], 1], ["c:\\work\\harbor", ["C:\\work\\harbor"], 2], ["held", ["/work/notes", named], 2]],
+  };
+  // The fill runs before the port binds, so a request answered before the first scan already finds every root.
+  expect([version(), roots(), held(), await filed()]).toEqual([21, expected.roots, expected.held, expected.filed]);
+  expect(after.queries.list(new URLSearchParams({ workspace: "C:\\work\\harbor" })).items.map(session => session.title).sort()).toEqual(["Root prompt", "Tree prompt"]);
+  await after.scan();
+  expect([version(), roots(), held(), await filed()]).toEqual([22, expected.roots, expected.held, expected.filed]);
+  // Nothing was read again or marked for it: the stored records are the ones the earlier build wrote, and the kept
+  // recording, which no file can fill, has its root, its mark, its bookmark, and the working directory it recorded.
+  expect(after.db.query<{ cwd: string }, []>("SELECT DISTINCT cwd FROM events").all()).toEqual([{ cwd: "/synthetic/stale" }]);
+  expect(after.db.query<{ marked: number }, []>("SELECT count(*) AS marked FROM sessions WHERE mtime=0 OR identity=''").get()!.marked).toBe(0);
+  expect(after.queries.getSession(ids["Tree prompt"])).toMatchObject({ cwd: tree, workspace: "harbor", groupId: null, eventCount: 1, bookmarked: true, missingSince: expect.stringMatching(/^\d{4}-/) });
+  expect(after.db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='index' AND name='sessions_root'").all()).toEqual([{ name: "sessions_root" }]);
+  // The step changes nothing on a second run.
+  after.db.exec("PRAGMA user_version=21");
+  await after.scan();
+  expect([version(), roots(), held(), await filed()]).toEqual([22, expected.roots, expected.held, expected.filed]);
 });
 
 // `JSON.parse` reads a record nested more than 1000 levels deep, and the scan stores it, but SQLite's JSON functions
@@ -970,7 +1020,7 @@ test("version 15 and 16 indexes re-read a recording holding a record SQLite's JS
     const after = await setup.open({ scan: false });
     const cwds = (id: string) => after.db.query<{ cwd: string }, [string]>("SELECT DISTINCT cwd FROM events WHERE session_id=?").all(id).map(row => row.cwd);
     await after.scan();
-    expect(after.db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version).toBe(21);
+    expect(after.db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version).toBe(22);
     expect([cwds(ids.deep), cwds(ids.plain)]).toEqual([["/synthetic/project"], ["/synthetic/stale"]]);
     expect(after.queries.getSession(ids.deep)).toMatchObject({ version: "2.1.302", errorCount: 1, apiErrorCount: 1 });
     expect(after.queries.getSession(ids.plain)).toMatchObject({ version: "2.1.278", errorCount: 0 });

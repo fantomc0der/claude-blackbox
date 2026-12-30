@@ -404,3 +404,63 @@ test("a folder recorded under two spellings is one workspace, one grouping folde
     for (const { id } of recorder.db.query<{ id: string }, []>("SELECT id FROM sessions WHERE missing_since!=''").all()) recorder.queries.remove(id);
   }
 });
+
+// Claude Code keeps a worktree inside its repository, at <repository>/.claude/worktrees/<name>.
+test("recordings made in a repository's worktrees are filed under the repository everywhere", async ({ page }) => {
+  const folder = resolve(".blackbox/e2e/projects/worktree-rollup");
+  const repository = "C:\\synthetic\\marrowgate", agentTree = "c:\\synthetic\\marrowgate\\.claude\\worktrees\\agent-c3", featureTree = "C:\\synthetic\\marrowgate\\.claude\\worktrees\\feature\\src";
+  const recording = (name: string, cwd: string, hour: number, costUSD: number) => [
+    { uuid: `${name}-0`, type: "user", cwd, sessionId: name, timestamp: `2026-01-04T${hour}:00:00Z`, message: { role: "user", content: `Marrowgate filing verification ${name}` } },
+    { uuid: `${name}-1`, type: "assistant", cwd, sessionId: name, requestId: `request-${name}`, costUSD, timestamp: `2026-01-04T${hour}:01:00Z`,
+      message: { id: `message-${name}`, role: "assistant", content: "Recorded.", model: "claude-sonnet-4-5", usage: { input_tokens: 1000, output_tokens: 200 } } },
+  ].map(entry => JSON.stringify(entry)).join("\n") + "\n";
+  await mkdir(folder, { recursive: true });
+  // The repository itself, a subagent and a main session in two of its worktrees, and a repository recorded only in one.
+  await writeFile(join(folder, "filing-root.jsonl"), recording("filing-root", repository, 10, 1));
+  await writeFile(join(folder, "agent-filing.jsonl"), recording("agent-filing", agentTree, 11, 2));
+  await writeFile(join(folder, "filing-feature.jsonl"), recording("filing-feature", featureTree, 12, 4));
+  await writeFile(join(folder, "filing-lone.jsonl"), recording("filing-lone", "/synthetic/quillfen/.claude/worktrees/agent-d4", 13, 8));
+  try {
+    await recorder.scan();
+    await page.goto("/");
+    const row = page.locator(".workspace-nav-item").filter({ hasText: "marrowgate" });
+    const stray = page.locator(".workspace-nav-item").filter({ hasText: /agent-c3|agent-d4|^src|feature/ });
+    const toggle = page.locator(".library").getByRole("button", { name: "Show subagents", exact: true });
+    // One workspace for the repository, with the main sessions of its worktrees and the cost of every recording.
+    await expect(row).toHaveCount(1);
+    await expect(row.locator(".nav-count")).toHaveText("2");
+    await expect(row).toHaveAttribute("title", `${repository}\n2 sessions · includes 2 worktree folders · All-time cost including subagents (recorded or estimated): $7.00`);
+    await expect(stray).toHaveCount(0);
+    // A repository recorded only in a worktree is still named for the repository.
+    const lone = page.locator(".workspace-nav-item").filter({ hasText: "quillfen" });
+    await expect(lone.locator(".nav-count")).toHaveText("1");
+    await expect(lone).toHaveAttribute("title", /^\/synthetic\/quillfen\n1 sessions · includes 1 worktree folder · /);
+    // The list the workspace opens holds what its count says, and a worktree's recording says which worktree.
+    await row.click();
+    await expect(page.locator(".session-row")).toHaveCount(2);
+    const inTree = page.locator(".session-row").filter({ hasText: "filing-feature" });
+    await expect(inTree.locator(".session-group-name")).toHaveText("marrowgate");
+    await expect(inTree.locator(".session-folder")).toHaveText("feature");
+    await expect(page.locator(".session-row").filter({ hasText: "filing-root" }).locator(".session-folder")).toHaveCount(0);
+    await toggle.click();
+    await expect(row.locator(".nav-count")).toHaveText("3");
+    await expect(page.locator(".session-row")).toHaveCount(3);
+    await expect(stray).toHaveCount(0);
+    // A link that names a worktree, as one saved before they were filed here does, opens the repository.
+    await page.goto(`/?agents=1&workspace=${encodeURIComponent(agentTree)}`);
+    await expect(row).toHaveAttribute("aria-current", "page");
+    await expect(page.locator(".breadcrumbs")).toContainText("marrowgate");
+    await expect(page.locator(".session-row")).toHaveCount(3);
+    // The grouping dialog offers the repository once, and says what it stands for.
+    await page.getByRole("button", { name: "Group workspaces", exact: true }).click();
+    const offered = page.locator("dialog.workspace-dialog .source-option");
+    await expect(offered.filter({ hasText: "marrowgate" })).toHaveCount(1);
+    await expect(offered.filter({ hasText: "marrowgate" })).toContainText("Includes 2 worktree folders");
+    await expect(offered.filter({ hasText: "quillfen" })).toHaveText(/^\/synthetic\/quillfenIncludes 1 worktree folder/);
+    await expect(offered.filter({ hasText: ".claude" })).toHaveCount(0);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+    await recorder.scan();
+    for (const { id } of recorder.db.query<{ id: string }, []>("SELECT id FROM sessions WHERE missing_since!=''").all()) recorder.queries.remove(id);
+  }
+});

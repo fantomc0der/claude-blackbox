@@ -17,6 +17,37 @@ export function folderKey(path: string): string {
   return path.replace(/(?!^)\/+$/, "");
 }
 
+/**
+ * The worktree `path` is inside, as the repository it belongs to, in the spelling `path` carries, and the worktree's
+ * name, or null when `path` is not inside a worktree. Claude Code keeps the worktrees it creates inside the repository, at `<repository>/.claude/worktrees/<name>`,
+ * so a path that holds those segments in a row, with a name after them, names a worktree or a folder inside one, and
+ * everything before `.claude` is its repository. The first match counts, so a worktree nested in another belongs to
+ * the outermost repository. The segment names fold case in a Windows-shaped path, as `folderKey()` folds it, and
+ * nowhere else. A worktree kept anywhere else cannot be told from an unrelated folder and is not one here.
+ */
+export function worktree(path: string): { root: string; name: string } | null {
+  const windows = /^[A-Za-z]:/.test(path) || path.startsWith("\\\\");
+  const found = (windows ? /^(.*?)[\\/]+\.claude[\\/]+worktrees[\\/]+([^\\/]+)/i : /^(.*?)\/+\.claude\/+worktrees\/+([^/]+)/).exec(path);
+  if (!found) return null;
+  const [, before, name] = found as unknown as [string, string, string];
+  // A drive or the filesystem root keeps its separator, and a path that begins at `.claude` names no repository.
+  const root = windows ? (/^[A-Za-z]:$/.test(before) ? `${before}\\` : before) : before || "/";
+  return root ? { root, name } : null;
+}
+
+/** The repository `path` belongs to when it is inside one of the repository's worktrees, or null. */
+export function worktreeRoot(path: string): string | null {
+  return worktree(path)?.root ?? null;
+}
+
+/**
+ * The key of the folder a recording made in `path` is filed under: its repository when `path` is inside one of the
+ * repository's worktrees, and `path` itself otherwise. `sessions.root` stores it.
+ */
+export function rootKey(path: string): string {
+  return folderKey(worktreeRoot(path) ?? path);
+}
+
 /** Whether two recorded paths are spellings of one folder. */
 export function sameFolder(left: string, right: string): boolean {
   return folderKey(left) === folderKey(right);

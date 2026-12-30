@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { recordedVersion, unrecognizedKind } from "../shared/records";
-import { folderKey } from "../shared/folders";
+import { folderKey, rootKey } from "../shared/folders";
 import { isFacetValue } from "./facets";
 import { decidedResults, explicitTitle, normalize, object, requestMessageType } from "./normalize";
 
@@ -41,7 +41,7 @@ import { decidedResults, explicitTitle, normalize, object, requestMessageType } 
  */
 
 /** The version a fully upgraded index reports in `PRAGMA user_version`; the constructor refuses to open a newer one. */
-export const indexVersion = 21;
+export const indexVersion = 22;
 
 /** The row a per-recording step fills: a recording's id and `sessions.named`, the rank of its explicit title. */
 export interface UpgradeSession { readonly id: string; readonly named: number }
@@ -103,6 +103,21 @@ export function keyFolders(db: Database): void {
   for (const [folder, row] of kept) {
     const spelling = row.spelling || row.path;
     if (folder !== row.path || spelling !== row.spelling) rewrite.run(folder, spelling, row.row);
+  }
+}
+
+/**
+ * The version 22 fill: gives every recording the key of the folder it is filed under, which is its repository when it
+ * was made in one of the repository's worktrees (`rootKey()`). Like the version 21 fill it reads `sessions.cwd` alone,
+ * so a kept recording is filled like any other, nothing is marked for re-reading, and a second run changes nothing,
+ * which lets the constructor of `Recorder` run it before the port binds as well. Groups are left as they are: a group
+ * that names a worktree folder keeps it, and a group that names a repository takes the repository's worktrees with it
+ * when its recordings are resolved, not by any row written here.
+ */
+export function rootFolders(db: Database): void {
+  const root = db.query("UPDATE sessions SET root=? WHERE id=?");
+  for (const row of db.query<{ id: string; cwd: string; root: string }, []>("SELECT id, cwd, root FROM sessions").all()) {
+    if (rootKey(row.cwd) !== row.root) root.run(rootKey(row.cwd), row.id);
   }
 }
 
@@ -279,6 +294,10 @@ export const migrations: readonly Migration[] = [
   // adds the two columns and has already run this fill, so the step finds nothing left to change. It is listed to
   // advance the version in its order, behind the steps before it.
   { version: 21, apply: keyFolders },
+  // Version 22 files a recording made in a repository's worktree under the repository: `sessions.root` holds the key
+  // of the repository for such a recording and the key of its own folder for any other. The constructor adds the
+  // column and has already run this fill, for the reason version 21 gives.
+  { version: 22, apply: rootFolders },
 ];
 
 /** The step that writes `version`, for a test that applies one step on its own; throws when no step in the list does. */

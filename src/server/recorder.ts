@@ -5,12 +5,12 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import type { IndexProgress, RecordedCost, ReplayEvent } from "../shared/types";
 import { stripAnsi } from "../shared/ansi";
 import { recordedVersion, recordSubtype, turnDuration, unrecognizedKind } from "../shared/records";
-import { folderKey } from "../shared/folders";
+import { folderKey, rootKey } from "../shared/folders";
 import { readJsonLines } from "./jsonl";
 import { decidedResults, explicitTitle, hasReadableThinking, isApiError, normalize, object, promptTitle, requestMessageType, string, syntheticModel, TranscriptTexts } from "./normalize";
 import { currentRates, hasRates, readCostState, readUsage } from "./usage";
 import { isFacetValue } from "./facets";
-import { indexVersion, keyFolders, migrations } from "./migrations";
+import { indexVersion, keyFolders, migrations, rootFolders } from "./migrations";
 import { RecordingQueries, type SourceRow } from "./queries";
 
 const schema = `
@@ -31,7 +31,7 @@ const schema = `
     version TEXT NOT NULL DEFAULT '', unrecognized INTEGER NOT NULL DEFAULT 0,
     api_errors INTEGER NOT NULL DEFAULT 0, decisions INTEGER NOT NULL DEFAULT 0,
     missing_since TEXT NOT NULL DEFAULT '', degraded INTEGER NOT NULL DEFAULT 0,
-    folder TEXT NOT NULL DEFAULT ''
+    folder TEXT NOT NULL DEFAULT '', root TEXT NOT NULL DEFAULT ''
   );
   CREATE TABLE IF NOT EXISTS events (
     rowid INTEGER PRIMARY KEY, event_id TEXT NOT NULL UNIQUE, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -166,11 +166,15 @@ export class Recorder {
     if (!fields.has("missing_since")) db.exec("ALTER TABLE sessions ADD COLUMN missing_since TEXT NOT NULL DEFAULT ''");
     if (!fields.has("degraded")) db.exec("ALTER TABLE sessions ADD COLUMN degraded INTEGER NOT NULL DEFAULT 0");
     if (!fields.has("folder")) db.exec("ALTER TABLE sessions ADD COLUMN folder TEXT NOT NULL DEFAULT ''");
+    if (!fields.has("root")) db.exec("ALTER TABLE sessions ADD COLUMN root TEXT NOT NULL DEFAULT ''");
     const groupFields = new Set(db.query<{ name: string }, []>("PRAGMA table_info(group_paths)").all().map(row => row.name));
     if (!groupFields.has("spelling")) db.exec("ALTER TABLE group_paths ADD COLUMN spelling TEXT NOT NULL DEFAULT ''");
     // Every grouping, join, and filter of folders reads `sessions.folder`, in the order that also finds the spelling a
     // folder is shown with, so the index on the recorded `cwd` an earlier build created serves nothing.
     db.exec("CREATE INDEX IF NOT EXISTS sessions_folder ON sessions(folder, updated DESC, id); DROP INDEX IF EXISTS sessions_cwd;");
+    // A recording is filed under `sessions.root`, and a repository with recordings only in its worktrees is shown with
+    // the spelling of the latest of them, which this index finds in the same order.
+    db.exec("CREATE INDEX IF NOT EXISTS sessions_root ON sessions(root, updated DESC, id)");
     const costFields = new Set(db.query<{ name: string }, []>("PRAGMA table_info(session_costs)").all().map(row => row.name));
     if (!costFields.has("api_ms")) db.exec("ALTER TABLE session_costs ADD COLUMN api_ms REAL");
     if (!costFields.has("tool_ms")) db.exec("ALTER TABLE session_costs ADD COLUMN tool_ms REAL");
@@ -218,6 +222,9 @@ export class Recorder {
     // well as in its place in `./migrations`, so that a request answered before the first scan already finds a key on
     // every recording and group; the step in the list repeats the fill and advances the version in its order.
     if (version < 21) db.transaction(() => keyFolders(db))();
+    // Version 22 files worktree recordings under their repository, with a fill of the same kind, run here for the
+    // same reason.
+    if (version < 22) db.transaction(() => rootFolders(db))();
     // A recording kept without its file (`missing_since`) has nothing to be read again from, so neither mark below
     // applies to it: it keeps the records and the estimates its last read stored.
     const interrupted = db.query<{ id: string }, []>("SELECT id FROM sessions WHERE missing_since='' AND events != (SELECT count(*) FROM events WHERE session_id=sessions.id)").all();
@@ -510,7 +517,7 @@ export class Recorder {
           this.db.query("DELETE FROM usage_records WHERE session_id = ?").run(id);
           this.db.query("DELETE FROM session_costs WHERE session_id = ?").run(id);
           this.db.query("DELETE FROM session_facets WHERE session_id = ?").run(id);
-          this.db.query(`UPDATE sessions SET title='',cwd='',folder='',branch='',model='',started='',updated='',events=0,
+          this.db.query(`UPDATE sessions SET title='',cwd='',folder='',root='',branch='',model='',started='',updated='',events=0,
             messages=0,tools=0,errors=0,edits=0,cursor=0,warnings=0,named=0,turns=0,active_ms=0,version='',unrecognized=0,
             api_errors=0,decisions=0,degraded=0 WHERE id=?`).run(id);
         })();
@@ -649,10 +656,10 @@ export class Recorder {
         if (recordedCost) this.db.query("INSERT OR REPLACE INTO session_costs(session_id,cost,started,unknown_models,model_usage,api_ms,tool_ms) VALUES (?,?,?,?,?,?,?)")
           .run(id, recordedCost.costUSD, recordedCost.startedAt, Number(recordedCost.unknownModelCost), JSON.stringify(recordedCost.models), recordedCost.apiDurationMs, recordedCost.toolDurationMs);
         const stamp = new Date(info.mtimeMs).toISOString();
-        this.db.query(`UPDATE sessions SET cwd=?,folder=?,title=?,branch=?,model=?,started=?,updated=?,events=?,messages=?,tools=?,errors=?,
+        this.db.query(`UPDATE sessions SET cwd=?,folder=?,root=?,title=?,branch=?,model=?,started=?,updated=?,events=?,messages=?,tools=?,errors=?,
           edits=?,size=?,mtime=?,cursor=?,fingerprint=?,warnings=?,named=?,session_id=?,identity=?,tailprint=?,turns=?,active_ms=?,
           version=?,unrecognized=?,api_errors=?,decisions=?,degraded=?,missing_since='' WHERE id=?`).run(
-          row.cwd, folderKey(row.cwd), row.title || `Session ${row.session_id.slice(0, 8)}`, row.branch, row.model, row.started || stamp, row.updated || stamp,
+          row.cwd, folderKey(row.cwd), rootKey(row.cwd), row.title || `Session ${row.session_id.slice(0, 8)}`, row.branch, row.model, row.started || stamp, row.updated || stamp,
           row.events, row.messages, row.tools, row.errors, row.edits, info.size, info.mtimeMs, row.cursor,
           await this.fingerprint(path, info.size), row.warnings, row.named, row.session_id, identity, await this.fingerprint(path, info.size, true),
           row.turns, row.active_ms, row.version, row.unrecognized, row.api_errors, row.decisions, row.degraded + degraded.size, id);

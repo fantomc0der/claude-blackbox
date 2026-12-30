@@ -3,7 +3,7 @@ import packageJson from "../../../package.json";
 import type { Catalog, IndexProgress } from "../../shared/types";
 import { compact, usageCost } from "../lib/format";
 import type { Navigate } from "../lib/location";
-import { findWorkspace, shownCount, visibleWorkspaces, workspaceSort } from "../lib/workspaces";
+import { findWorkspace, shownCount, visibleWorkspaces, worktreeFolders, workspaceSort } from "../lib/workspaces";
 import { Icon } from "./icon";
 import { IndexStatus } from "./index-status";
 import { ReadingWidthControl } from "./reading-width-control";
@@ -67,7 +67,9 @@ export function Sidebar(props: { catalog: Catalog | null; indexing: IndexProgres
     </div>
     <nav class="workspace-nav" aria-label="Workspaces"><For each={workspaceIds()}>{id => {
       const workspace = () => workspaceById().get(id)!;
-      return <button title={`${workspace().paths.join("\n")}\n${workspace().count} sessions · All-time cost including subagents (recorded or estimated): ${usageCost(workspace().usage)}`} aria-current={selected() === id ? "page" : undefined} class={['nav-item workspace-nav-item', { selected: selected() === id }]} onClick={() => select({ workspace: id })}>
+      // A repository's count and cost take in the recordings made in its worktrees, which have no row of their own.
+      const worktrees = () => { const folders = worktreeFolders(workspace(), props.catalog?.folders || []); return folders ? ` · includes ${folders} worktree folder${folders === 1 ? "" : "s"}` : ""; };
+      return <button title={`${workspace().paths.join("\n")}\n${workspace().count} sessions${worktrees()} · All-time cost including subagents (recorded or estimated): ${usageCost(workspace().usage)}`} aria-current={selected() === id ? "page" : undefined} class={['nav-item workspace-nav-item', { selected: selected() === id }]} onClick={() => select({ workspace: id })}>
         <Icon name={workspace().grouped ? "merge" : "folder"} size={16} /><span>{workspace().name}</span><Show when={workspace().grouped}><small>{workspace().paths.length} folders, one history</small></Show><span class="nav-count" title={sort() === "cost" ? `All-time cost including subagents (recorded or estimated): ${usageCost(workspace().usage)}. A + means some requests are unpriced.` : `${workspace().count} sessions`}>{sort() === "cost" ? usageCost(workspace().usage) : workspace().count}</span>
       </button>;
     }}</For><Show when={props.catalog && !workspaces().length}><div class="nav-empty" role="status"><p>{!props.catalog?.workspaces.length ? "Your projects will appear here once a session is recorded." : filter() ? "No matching workspaces." : "No workspaces with visible sessions."}</p><Show when={filter() && props.catalog?.workspaces.length}><button class="text-button" onClick={() => { setFilter(""); filterInput.focus(); }}>Clear filter</button></Show></div></Show></nav>
