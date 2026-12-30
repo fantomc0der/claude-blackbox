@@ -91,7 +91,7 @@ jobs:
           # foreground so the conversation only stops once the review is posted.
           CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
         with:
-          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           # The job token cannot push, expires with the job, and posts as a bot,
           # so review comments never trigger Claude PR Fix.
           github_token: ${{ secrets.GITHUB_TOKEN }}
