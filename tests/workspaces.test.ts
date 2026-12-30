@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import type { Workspace } from "../src/shared/types";
+import type { FolderCount, Workspace } from "../src/shared/types";
 import { emptyUsage } from "../src/server/usage";
-import { selectFolders, sourceFolders, visibleWorkspaces, workspaceSort } from "../src/client/lib/workspaces";
+import { selectFolders, shownCount, shownPaths, sourceFolders, visibleWorkspaces, workspaceSort } from "../src/client/lib/workspaces";
 
 function workspace(name: string, count: number, costUSD: number): Workspace {
   return { id: `/work/${name}`, name, paths: [`/work/${name}`], count, grouped: false, usage: { ...emptyUsage(), requests: 1, costUSD } };
@@ -35,14 +35,55 @@ describe("workspace navigation", () => {
     expect(visibleWorkspaces([], "name", "")).toEqual([]);
   });
 
-  test("offers every recorded folder for grouping, narrowed by a path filter that ignores case and separators", () => {
+  test("offers recorded folders for grouping, narrowed by a path filter that ignores case and separators", () => {
     const group = { ...workspace("Shared project", 4, 50), id: "group:shared", grouped: true, paths: ["C:\\work\\orbit-main", "/work/orbit-clone"] };
-    const catalog = [group, entries[0]!];
-    expect(sourceFolders(catalog)).toEqual([{ path: "/work/orbit-10", group: "" }, { path: "/work/orbit-clone", group: "group:shared" }, { path: "C:\\work\\orbit-main", group: "group:shared" }]);
-    expect(sourceFolders(catalog, " c:/WORK ")).toEqual([{ path: "C:\\work\\orbit-main", group: "group:shared" }]);
-    expect(sourceFolders(catalog, "\\orbit-")).toHaveLength(3);
-    expect(sourceFolders(catalog, "absent")).toEqual([]);
-    expect(sourceFolders([], "orbit")).toEqual([]);
+    const folders: FolderCount[] = [{ path: "/work/orbit-10", count: 12, mainCount: 12 }, { path: "/work/orbit-clone", count: 1, mainCount: 1 }, { path: "C:\\work\\orbit-main", count: 3, mainCount: 2 }];
+    const catalog = { workspaces: [group, entries[0]!], folders };
+    const paths = (filter?: string) => sourceFolders(catalog, { agents: false, filter }).map(source => source.path);
+    expect(sourceFolders(catalog, { agents: false })).toEqual([
+      { path: "/work/orbit-10", group: "", count: 12, mainCount: 12 }, { path: "/work/orbit-clone", group: "group:shared", count: 1, mainCount: 1 },
+      { path: "C:\\work\\orbit-main", group: "group:shared", count: 3, mainCount: 2 },
+    ]);
+    expect(paths(" c:/WORK ")).toEqual(["C:\\work\\orbit-main"]);
+    expect(paths("\\orbit-")).toHaveLength(3);
+    expect(paths("absent")).toEqual([]);
+    expect(sourceFolders({ workspaces: [], folders: [] }, { agents: true, filter: "orbit" })).toEqual([]);
+  });
+
+  test("lists the folders the sidebar lists as workspaces, keeping the edited group's own", () => {
+    const main = workspace("orbit", 6, 1), worktree = { ...workspace("agent-a1", 1, 1), mainCount: 0 };
+    const group = { ...workspace("Courses", 2, 1), id: "group:courses", grouped: true, mainCount: 2, paths: ["/work/course", "/work/course/.claude/worktrees/agent-b2", "/work/removed"] };
+    const folders: FolderCount[] = [
+      { path: "/work/orbit", count: 11, mainCount: 6 }, { path: "/work/agent-a1", count: 1, mainCount: 0 },
+      { path: "/work/course", count: 2, mainCount: 2 }, { path: "/work/course/.claude/worktrees/agent-b2", count: 1, mainCount: 0 },
+    ];
+    const catalog = { workspaces: [main, worktree, group], folders };
+    const paths = (agents: boolean, keep?: string[]) => sourceFolders(catalog, { agents, keep }).map(source => source.path);
+    // Hidden subagents hide the folders that hold nothing else, exactly as the sidebar hides their workspaces.
+    expect(paths(false)).toEqual(["/work/course", "/work/orbit"]);
+    expect(paths(false)).toEqual([main, worktree, group].filter(entry => shownCount(entry, false) > 0).flatMap(entry => shownPaths(entry, folders, false)).sort());
+    expect(paths(true)).toEqual(["/work/agent-a1", "/work/course", "/work/course/.claude/worktrees/agent-b2", "/work/orbit"]);
+    // A group's folder whose recordings are all gone is never offered to another group.
+    expect(paths(true)).not.toContain("/work/removed");
+    // The group being edited keeps every folder it holds, with the counts that say why the sidebar leaves it out.
+    expect(sourceFolders(catalog, { agents: false, keep: group.paths }).filter(source => source.group)).toEqual([
+      { path: "/work/course", group: "group:courses", count: 2, mainCount: 2 },
+      { path: "/work/course/.claude/worktrees/agent-b2", group: "group:courses", count: 1, mainCount: 0 },
+      { path: "/work/removed", group: "group:courses", count: 0, mainCount: 0 },
+    ]);
+    expect(sourceFolders(catalog, { agents: false, keep: group.paths, filter: "worktrees" })).toHaveLength(1);
+  });
+
+  test("counts main sessions alone while subagents are hidden, and offers a source filter only folders with recordings", () => {
+    expect(shownCount({ count: 5, mainCount: 2 }, false)).toBe(2);
+    expect(shownCount({ count: 5, mainCount: 2 }, true)).toBe(5);
+    expect(shownCount({ count: 5 }, false)).toBe(5);
+    const group = { ...workspace("Shared", 4, 1), grouped: true, paths: ["/work/a", "/work/agent", "/work/removed"] };
+    const folders: FolderCount[] = [{ path: "/work/a", count: 3, mainCount: 3 }, { path: "/work/agent", count: 1, mainCount: 0 }];
+    expect(shownPaths(group, folders, false)).toEqual(["/work/a"]);
+    expect(shownPaths(group, folders, true)).toEqual(["/work/a", "/work/agent"]);
+    expect(shownPaths(group, folders, false, "/work/agent")).toEqual(["/work/a", "/work/agent"]);
+    expect(shownPaths(group, [], false, "/work/removed")).toEqual(["/work/removed"]);
   });
 
   test("selects or clears only the folders in view, keeping hidden selections and their order", () => {

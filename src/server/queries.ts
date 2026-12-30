@@ -844,9 +844,10 @@ export class RecordingQueries {
     if (!name || name.length > 80 || paths.length < 2 || paths.length > 100) throw new Error("Choose a name and at least two source folders.");
     const id = string(value.id) || randomUUID();
     for (const path of paths) {
-      if (!this.db.query("SELECT 1 FROM sessions WHERE cwd=?").get(path)) throw new Error("Unknown source folder.");
       const existing = this.db.query<{ group_id: string }, [string]>("SELECT group_id FROM group_paths WHERE path=?").get(path);
       if (existing && existing.group_id !== id) throw new Error("A source folder already belongs to another group. Ungroup it first.");
+      // A group keeps a folder whose recordings have all left the index, so saving the group again must not refuse it.
+      if (!existing && !this.db.query("SELECT 1 FROM sessions WHERE cwd=?").get(path)) throw new Error("Unknown source folder.");
     }
     this.db.transaction(() => {
       this.db.query("INSERT INTO groups VALUES (?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name").run(id, name);
@@ -901,6 +902,7 @@ export class RecordingQueries {
       ...totals, unreadableSources: this.index.scanWarnings, keptConflicts: [...this.index.keptConflicts],
       warnings: totals.malformedLines + totals.degradedRecords + this.index.scanWarnings + this.index.keptConflicts.length,
       groups, workspaces: workspaces.sort((left, right) => right.count - left.count),
+      folders: sources.map(row => ({ path: row.cwd, count: row.count, mainCount: row.mainCount })),
       mainSessions: sources.reduce((sum, row) => sum + row.mainCount, 0),
       mainBookmarked: this.db.query<{ count: number }, []>("SELECT count(*) AS count FROM bookmarks b JOIN sessions s ON b.session_id=s.id WHERE s.agent=0").get()!.count,
       bookmarked: this.db.query<{ count: number }, []>("SELECT count(*) AS count FROM bookmarks b JOIN sessions s ON b.session_id=s.id").get()!.count,

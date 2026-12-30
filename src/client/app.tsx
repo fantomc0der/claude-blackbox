@@ -12,6 +12,7 @@ import { Library } from "./components/library";
 import { LibraryDivider } from "./components/library-divider";
 import { ReplayPanel } from "./components/replay-panel";
 import { WorkspaceDialog } from "./components/workspace-dialog";
+import { includesSubagents } from "./components/subagent-toggle";
 import { Icon } from "./components/icon";
 import { noticeDuration, Toast, type Notice } from "./components/toast";
 
@@ -314,7 +315,7 @@ export function App() {
         <Show when={params().get("session")} keyed>{id => <ReplayPanel id={id} session={session()} revision={revision()} anchor={params().get("event") || ""} params={params()} navigate={navigate} traversal={traversal} changed={changed} close={closeReplay} removed={removed} keptConflict={Boolean(catalog()?.keptConflicts.includes(id))} notify={notify} libraryCollapsed={libraryCollapsed()} toggleLibrary={() => setLibraryCollapsed(value => !value)} overviewVisible={overviewVisible()} toggleOverview={() => setOverviewVisible(value => !value)} />}</Show>
       </div>
     </main>
-    <Show when={dialogOpen()}><WorkspaceDialog catalog={catalog()!} onClose={() => setGroupOpen(false)} onSaved={changed} onUngrouped={ungrouped}><Toast notice={toast()} hold={setToastHeld} /></WorkspaceDialog></Show>
+    <Show when={dialogOpen()}><WorkspaceDialog catalog={catalog()!} subagents={includesSubagents(params())} onClose={() => setGroupOpen(false)} onSaved={changed} onUngrouped={ungrouped}><Toast notice={toast()} hold={setToastHeld} /></WorkspaceDialog></Show>
     <Show when={help()}><ShortcutPopover close={() => setHelp(false)} trigger={helpButton} /></Show>
     <Show when={!dialogOpen()}><Toast notice={toast()} hold={setToastHeld} /></Show>
     <div class="visually-hidden index-announcement" role="status" aria-live="polite" aria-atomic="true">{indexing()?.phase === "error" ? "Recording scan failed. Indexed recordings remain available, but results may be incomplete or out of date. Rescan recordings to retry." : ""}</div>

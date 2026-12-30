@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { createMemo, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Catalog, WorkspaceGroup } from "../../shared/types";
 import { request } from "../lib/api";
@@ -6,7 +6,7 @@ import { rememberFocus } from "../lib/dismissable";
 import { selectFolders, sourceFolders, type SourceFolder } from "../lib/workspaces";
 import { Icon } from "./icon";
 
-export function WorkspaceDialog(props: { catalog: Catalog; onClose: () => void; onSaved: () => void; onUngrouped: (group: WorkspaceGroup) => void; children: JSX.Element }) {
+export function WorkspaceDialog(props: { catalog: Catalog; subagents: boolean; onClose: () => void; onSaved: () => void; onUngrouped: (group: WorkspaceGroup) => void; children: JSX.Element }) {
   let dialog!: HTMLDialogElement;
   let filterInput!: HTMLInputElement;
   const restore = rememberFocus();
@@ -16,10 +16,21 @@ export function WorkspaceDialog(props: { catalog: Catalog; onClose: () => void; 
   const [error, setError] = createSignal("");
   const [saving, setSaving] = createSignal(false);
   const [filter, setFilter] = createSignal("");
-  const sources = () => sourceFolders(props.catalog.workspaces, filter());
-  const total = () => props.catalog.workspaces.reduce((count, workspace) => count + workspace.paths.length, 0);
+  // The list opens on the folders the sidebar shows as workspaces, so it follows the library's Show subagents switch.
+  const [agents, setAgents] = createSignal(untrack(() => props.subagents));
+  const kept = () => props.catalog.groups.find(group => group.id === editing())?.paths;
+  const listed = (subagents: boolean, filter = "") => sourceFolders(props.catalog, { agents: subagents, keep: kept(), filter });
+  const sources = createMemo(() => listed(agents(), filter()));
+  const total = createMemo(() => listed(agents()).length);
+  const agentOnly = createMemo(() => listed(true).length - listed(false).length);
+  // Leaving those folders out also clears the ones ticked, so a group never takes a folder the list does not show.
+  const includeAgents = (include: boolean) => {
+    setAgents(include);
+    if (!include) { const shown = new Set(listed(false).map(source => source.path)); setPaths(current => current.filter(path => shown.has(path))); }
+  };
   // A folder another group already holds is listed but cannot be chosen, so select-all leaves it alone.
   const claimed = (source: SourceFolder) => Boolean(source.group && source.group !== editing());
+  const state = (source: SourceFolder) => [claimed(source) ? "Already grouped" : "", !source.count ? "No recordings left" : !source.mainCount ? "Subagent recordings only" : ""].filter(Boolean).join(" · ");
   const selectable = createMemo(() => sources().filter(source => !claimed(source)).map(source => source.path));
   const selectedInView = createMemo(() => { const chosen = new Set(paths()); return selectable().filter(path => chosen.has(path)).length; });
   onSettled(() => { dialog.showModal(); return () => restore(dialog); });
@@ -72,8 +83,9 @@ export function WorkspaceDialog(props: { catalog: Catalog; onClose: () => void; 
         <span>{filter().trim() ? "Select all matching" : "Select all"}</span>
       </label></Show><For each={sources()}>{source => <label class={['source-option', { disabled: claimed(source) }]}>
         <input type="checkbox" disabled={claimed(source)} checked={paths().includes(source.path)} onChange={event => setPaths(current => event.currentTarget.checked ? [...current, source.path] : current.filter(path => path !== source.path))} />
-        <Icon name="folder" /><span>{source.path || "Unknown source"}<Show when={claimed(source)}><small>Already grouped</small></Show></span>
+        <Icon name="folder" /><span>{source.path || "Unknown source"}<Show when={state(source)}><small>{state(source)}</small></Show></span>
       </label>}</For><Show when={!sources().length}><div class="source-empty" role="status"><span>{filter().trim() ? `No folders match “${filter().trim()}”.` : "No recorded folders yet."}</span><Show when={filter().trim()}><button type="button" class="text-button" onClick={clearFilter}>Clear filter</button></Show></div></Show></div>
+      <Show when={agentOnly()}><label class="checkbox-label source-agents"><input type="checkbox" checked={agents()} onChange={event => includeAgents(event.currentTarget.checked)} /><span>{agentOnly() === 1 ? "Include 1 folder that holds only subagent recordings" : `Include ${agentOnly()} folders that hold only subagent recordings`}</span></label></Show>
       <Show when={error()}><p role="alert" class="error-text">{error()}</p></Show>
       <div class="dialog-footer"><span><Icon name="shield" size={14} /> A reversible, local-only view</span><Show when={editing()}><button type="button" class="text-button" onClick={reset}>Cancel edit</button></Show><button type="submit" class="primary-button" disabled={saving() || paths().length < 2 || !name().trim()}>{saving() ? "Saving…" : editing() ? "Save group" : "Create group"}<Icon name="arrow" size={16} /></button></div>
     </form>

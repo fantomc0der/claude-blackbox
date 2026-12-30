@@ -189,6 +189,13 @@ export interface WorkspaceGroup {
   paths: string[];
 }
 
+/** One recorded working directory: every recording made in it, and how many of those are main sessions. */
+export interface FolderCount {
+  path: string;
+  count: number;
+  mainCount: number;
+}
+
 /**
  * The state of the recorder's scan. `upgrading` runs the index's version steps before the recordings are walked, and
  * counts recordings once per step that reads them, so only its share of `total` means anything to a reader; the other
@@ -209,6 +216,9 @@ export interface Catalog {
   errors: number;
   bookmarked: number;
   workspaces: Workspace[];
+  /** Every working directory that has a recording. A group keeps a folder whose recordings are all gone, so a
+   *  workspace's `paths` can name one that is absent here. */
+  folders: FolderCount[];
   models: string[];
   toolsUsed: string[];
   efforts: string[];

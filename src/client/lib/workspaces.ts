@@ -1,4 +1,4 @@
-import type { Workspace } from "../../shared/types";
+import type { Catalog, FolderCount, Workspace } from "../../shared/types";
 
 export type WorkspaceSort = "sessions" | "cost" | "name";
 const names = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
@@ -13,14 +13,35 @@ export function folderMatcher(filter: string): (value: string) => boolean {
   return value => value.toLocaleLowerCase().replaceAll("\\", "/").includes(query);
 }
 
-export interface SourceFolder { path: string; group: string }
+/**
+ * The recordings a workspace or folder has to show: all of them while subagents are listed, otherwise its main
+ * sessions. Every list of workspaces or folders leaves out an entry that has none, so the sidebar, the source folder
+ * filter and the grouping dialog agree on what the library holds.
+ */
+export function shownCount(entry: { count: number; mainCount?: number }, agents: boolean): number {
+  return agents ? entry.count : entry.mainCount ?? entry.count;
+}
 
-/** Every recorded folder the grouping dialog can offer, sorted by path, with the group that already claims it. `filter` narrows the list by path. */
-export function sourceFolders(workspaces: Workspace[], filter = ""): SourceFolder[] {
-  const matches = folderMatcher(filter);
-  return workspaces.flatMap(workspace => workspace.paths.map(path => ({ path, group: workspace.grouped ? workspace.id : "" })))
-    .filter(source => matches(source.path))
+export interface SourceFolder { path: string; group: string; count: number; mainCount: number }
+
+/**
+ * The folders the grouping dialog offers, sorted by path, each with the group that already claims it. A folder is
+ * listed when it has recordings to show under `agents`, as the sidebar lists its workspace, or when `keep` names it:
+ * the folders of the group being edited stay listed, so one that holds only subagent recordings, or none any more,
+ * can still be taken out of the group. `filter` narrows the list by path.
+ */
+export function sourceFolders(catalog: Pick<Catalog, "workspaces" | "folders">, options: { agents: boolean; keep?: readonly string[]; filter?: string }): SourceFolder[] {
+  const counts = new Map(catalog.folders.map(folder => [folder.path, folder]));
+  const keep = new Set(options.keep), matches = folderMatcher(options.filter || "");
+  return catalog.workspaces.flatMap(workspace => workspace.paths.map(path => ({ path, group: workspace.grouped ? workspace.id : "", count: counts.get(path)?.count ?? 0, mainCount: counts.get(path)?.mainCount ?? 0 })))
+    .filter(source => (keep.has(source.path) || shownCount(source, options.agents) > 0) && matches(source.path))
     .sort((left, right) => left.path.localeCompare(right.path));
+}
+
+/** A workspace's folders that have recordings to show under `agents`, and `keep`, the folder a filter already names. */
+export function shownPaths(workspace: Workspace, folders: FolderCount[], agents: boolean, keep: string | null = null): string[] {
+  const counts = new Map(folders.map(folder => [folder.path, folder]));
+  return workspace.paths.filter(path => path === keep || shownCount(counts.get(path) || { count: 0 }, agents) > 0);
 }
 
 /**
