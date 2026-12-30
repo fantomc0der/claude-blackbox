@@ -5,7 +5,7 @@ import type { Catalog, ContentBlock, DirectoryUsage, EventPage, EventTimeline, F
 import { stripAnsi } from "../shared/ansi";
 import { resultDecision } from "../shared/decisions";
 import { newestVersions } from "../shared/records";
-import { folderKey, sameFolder } from "../shared/folders";
+import { folderKey, rootKey, sameFolder, worktreeRoot } from "../shared/folders";
 import { displaySnippet, normalize, object, pathName, requestMessageType, string } from "./normalize";
 import { dateBound, ftsPhrase, numericBound, pageNumber, parseSearch } from "./search";
 import { addUsage, emptyUsage, normalizeModel, usageColumns } from "./usage";
@@ -24,13 +24,13 @@ type TimelineRow = { at: string | null; count: number; first: number; last: numb
  * bookmark, and its `session_costs` row.
  */
 export interface SourceRow {
-  id: string; session_id: string; source: string; cwd: string; folder: string; title: string; branch: string; model: string;
+  id: string; session_id: string; source: string; cwd: string; folder: string; root: string; title: string; branch: string; model: string;
   started: string; updated: string; events: number; messages: number; tools: number; errors: number;
   edits: number; agent: number; size: number; mtime: number; cursor: number; fingerprint: string;
   warnings: number; named: number; identity: string; tailprint: string; turns: number; active_ms: number;
   version: string; unrecognized: number; api_errors: number; decisions: number;
   missing_since: string; degraded: number;
-  group_id?: string; group_name?: string; folder_path?: string | null; bookmarked?: number;
+  group_id?: string; group_name?: string; folder_path?: string | null; rooted_path?: string | null; bookmarked?: number;
   recorded_cost?: number | null; recorded_started?: string | null; recorded_unknown?: number | null; recorded_models?: string | null;
   recorded_api_ms?: number | null; recorded_tool_ms?: number | null;
 }
@@ -54,20 +54,35 @@ interface LaunchEvidence {
   label: string;
 }
 
-// A recording's workspace is the group that holds its folder, or else the folder itself, and these two fragments are
-// the one place that says so: every query that needs a recording's group or workspace builds on them.
-// `sessions.folder` and `group_paths.path` both hold `folderKey()` of a working directory, so the join compares keys
-// and never the spellings Claude Code recorded.
-const groupJoin = "LEFT JOIN group_paths gp ON gp.path = s.folder";
-const workspaceId = "coalesce(gp.group_id, s.folder)";
+// Where a recording is filed, said once: every query that needs a recording's folder, group, or workspace builds on
+// these fragments. `sessions.folder`, `sessions.root`, and `group_paths.path` all hold folder keys, so the joins
+// compare keys and never the spellings Claude Code recorded.
+//
+// A recording made in a repository's worktree (`<repository>/.claude/worktrees/<name>`) belongs to the repository:
+// `sessions.root` is the repository for such a recording and the recording's own folder for any other. A group that
+// names the recording's folder itself comes first (`gp`), so a worktree someone grouped on purpose stays where they
+// put it. Otherwise the recording follows its root: into the group that names the root (`gr`), or else into the root's
+// own workspace.
+const groupJoin = "LEFT JOIN group_paths gp ON gp.path = s.folder LEFT JOIN group_paths gr ON gr.path = s.root";
+const groupId = "coalesce(gp.group_id, gr.group_id)";
+// The folder a recording is listed under, as a source folder of its workspace: the folder a group names, or the root.
+const sourceFolder = "coalesce(gp.path, s.root)";
+const workspaceId = `coalesce(${groupId}, s.root)`;
 // The one spelling a folder is shown with wherever it is listed: the working directory of its most recently updated
-// recording, and among recordings updated at the same time the one with the lowest id. NULL when no recording names
-// the folder, which only a group's folder can be. `sessions_folder` answers it without a sort.
+// recording, and among recordings updated at the same time the one with the lowest id. NULL when no recording was
+// made in the folder itself. `sessions_folder` answers it without a sort.
 const shownPath = (folder: string) => `(SELECT latest.cwd FROM sessions latest WHERE latest.folder = ${folder} ORDER BY latest.updated DESC, latest.id LIMIT 1)`;
+// The working directory of the latest recording filed under a folder, in the same order. A repository whose
+// recordings were all made in its worktrees has only these to take its spelling from.
+const rootedPath = (folder: string) => `(SELECT latest.cwd FROM sessions latest WHERE latest.root = ${folder} ORDER BY latest.updated DESC, latest.id LIMIT 1)`;
+/** The spelling a folder is shown with, from `shownPath` and `rootedPath`, or null when no recording is filed under it. */
+function folderPath(shown: string | null | undefined, rooted: string | null | undefined): string | null {
+  return shown ?? (rooted == null ? null : worktreeRoot(rooted) ?? rooted);
+}
 const joins = `FROM sessions s ${groupJoin}
-  LEFT JOIN groups g ON g.id = gp.group_id LEFT JOIN bookmarks b ON b.session_id = s.id
+  LEFT JOIN groups g ON g.id = ${groupId} LEFT JOIN bookmarks b ON b.session_id = s.id
   LEFT JOIN session_costs sc ON sc.session_id = s.id`;
-const columns = `s.*, g.id AS group_id, g.name AS group_name, ${shownPath("s.folder")} AS folder_path, (b.session_id IS NOT NULL) AS bookmarked,
+const columns = `s.*, g.id AS group_id, g.name AS group_name, ${shownPath(sourceFolder)} AS folder_path, ${rootedPath(sourceFolder)} AS rooted_path, (b.session_id IS NOT NULL) AS bookmarked,
   sc.cost AS recorded_cost, sc.started AS recorded_started, sc.unknown_models AS recorded_unknown, sc.model_usage AS recorded_models,
   sc.api_ms AS recorded_api_ms, sc.tool_ms AS recorded_tool_ms`;
 const snippetLimit = 262_144;
@@ -205,7 +220,7 @@ export class RecordingQueries {
   private session(row: SourceRow): Session {
     return {
       id: row.id, sessionId: row.session_id, title: row.title, cwd: row.cwd,
-      workspace: row.group_name || pathName(row.folder_path ?? row.cwd), groupId: row.group_id || null,
+      workspace: row.group_name || pathName(folderPath(row.folder_path, row.rooted_path) ?? row.cwd), groupId: row.group_id || null,
       branch: row.branch, model: row.model, startedAt: row.started, updatedAt: row.updated,
       eventCount: row.events, messageCount: row.messages, toolCount: row.tools, errorCount: row.errors,
       apiErrorCount: row.api_errors, decisionCount: row.decisions,
@@ -430,12 +445,15 @@ export class RecordingQueries {
       bindings.push(hasTokens ? ftsPhrase(term.value) : term.value, term.value);
     }
     // Both parameters name a folder in any of its spellings: a URL written before the folder had a key, or with the
-    // spelling of another recording, selects the same recordings.
+    // spelling of another recording, selects the same recordings. A workspace is a group, or a root outside every
+    // group, and a URL that names a worktree opens its repository's workspace, as the sidebar lists it. A source
+    // folder takes the recordings filed under it, a repository's worktrees included, and a worktree named outright
+    // takes its own.
     const workspace = params.get("workspace");
     if (workspace) {
-      conditions.push("(g.id=? OR s.folder=?)"); bindings.push(workspace, workspace === "unknown" ? "" : folderKey(workspace));
+      conditions.push("(g.id=? OR (g.id IS NULL AND s.root=?))"); bindings.push(workspace, workspace === "unknown" ? "" : rootKey(workspace));
     }
-    if (params.get("cwd")) { conditions.push("s.folder=?"); bindings.push(folderKey(params.get("cwd")!)); }
+    if (params.get("cwd")) { conditions.push(`(${sourceFolder}=? OR s.folder=?)`); bindings.push(folderKey(params.get("cwd")!), folderKey(params.get("cwd")!)); }
     if (params.get("branch")) { conditions.push("s.branch=?"); bindings.push(params.get("branch")!); }
     const model = params.get("model");
     const effort = params.get("effort");
@@ -540,17 +558,18 @@ export class RecordingQueries {
     });
     // Folder rows are split by recording type so the share of hidden subagents comes out of the same deduplicated pass.
     const usageRows = this.db.query<UsageSummary & { dimension: "directory" | "model"; folder: string; agent: number; model: string; effort: string | null }, SQLQueryBindings[]>(`WITH ranked AS (
-      SELECT usage.*, s.folder, s.agent, row_number() OVER (PARTITION BY request_key ORDER BY sidechain,
+      SELECT usage.*, ${sourceFolder} AS folder, s.agent, row_number() OVER (PARTITION BY request_key ORDER BY sidechain,
         input+output+cache_creation+cache_read DESC, recorded DESC, cost DESC, effort IS NULL, s.started, s.id) AS position
       FROM usage_records usage JOIN sessions s ON s.id=usage.session_id
-      ${groupJoin} LEFT JOIN groups g ON g.id=gp.group_id
+      ${groupJoin} LEFT JOIN groups g ON g.id=${groupId}
       LEFT JOIN bookmarks b ON b.session_id=s.id ${sessionUsageJoin} ${usageWhere}
     ), selected AS (SELECT * FROM ranked WHERE position=1)
       SELECT 'directory' AS dimension,folder,agent,'' AS model,NULL AS effort,${usageColumns} FROM selected GROUP BY folder,agent
       UNION ALL SELECT 'model' AS dimension,'' AS folder,0 AS agent,model,effort,${usageColumns} FROM selected GROUP BY model,effort`).all(...bindings);
-    // One row per folder, whatever spellings its recordings carry, named by the spelling the catalog shows it with.
-    const directoryCounts = this.db.query<{ folder: string; cwd: string; sessions: number; withUsage: number }, SQLQueryBindings[]>(
-      `SELECT s.folder, ${shownPath("s.folder")} AS cwd, count(*) AS sessions, sum(EXISTS(SELECT 1 FROM usage_records WHERE session_id=s.id)) AS withUsage ${selectionJoins} ${usageWhere} GROUP BY s.folder`).all(...bindings);
+    // One row per source folder, whatever spellings its recordings carry and whichever of a repository's worktrees
+    // they were made in, named by the spelling the catalog shows it with.
+    const directoryCounts = this.db.query<{ folder: string; shown: string | null; rooted: string | null; sessions: number; withUsage: number }, SQLQueryBindings[]>(
+      `SELECT ${sourceFolder} AS folder, ${shownPath(sourceFolder)} AS shown, ${rootedPath(sourceFolder)} AS rooted, count(*) AS sessions, sum(EXISTS(SELECT 1 FROM usage_records WHERE session_id=s.id)) AS withUsage ${selectionJoins} ${usageWhere} GROUP BY ${sourceFolder}`).all(...bindings);
     const byDirectory = new Map<string, UsageSummary>();
     const modelUsage: ModelUsage[] = [];
     const hiddenAgentUsage = emptyUsage();
@@ -561,7 +580,7 @@ export class RecordingQueries {
     }
     modelUsage.sort((left, right) => right.usage.costUSD - left.usage.costUSD || right.usage.totalTokens - left.usage.totalTokens
       || left.model.localeCompare(right.model) || (left.effort || "").localeCompare(right.effort || ""));
-    const directories: DirectoryUsage[] = directoryCounts.map(({ folder, ...directory }) => ({ ...directory, usage: byDirectory.get(folder) || emptyUsage() }))
+    const directories: DirectoryUsage[] = directoryCounts.map(({ folder, shown, rooted, ...directory }) => ({ cwd: folderPath(shown, rooted) ?? "", ...directory, usage: byDirectory.get(folder) || emptyUsage() }))
       .sort((left, right) => right.usage.costUSD - left.usage.costUSD || right.usage.totalTokens - left.usage.totalTokens || left.cwd.localeCompare(right.cwd));
     const usage = emptyUsage();
     for (const directory of directories) addUsage(usage, directory.usage);
@@ -853,11 +872,14 @@ export class RecordingQueries {
     this.index.emit([id]);
   }
 
-  // Each group's folders as it lists them: by the spelling the folder is shown with, or once no recording names the
-  // folder, by the spelling the group took it with.
+  // Each group's folders as it lists them: by the spelling the folder is shown with, or once no recording is filed
+  // under the folder, by the spelling the group took it with.
   groups(): WorkspaceGroup[] {
-    const paths = this.db.query<{ shown: string }, [string]>(`SELECT coalesce(${shownPath("gp.path")}, gp.spelling) AS shown FROM group_paths gp WHERE gp.group_id=? ORDER BY shown`);
-    return this.db.query<{ id: string; name: string }, []>("SELECT id,name FROM groups ORDER BY name").all().map(group => ({ ...group, paths: paths.all(group.id).map(row => row.shown) }));
+    const paths = this.db.query<{ shown: string | null; rooted: string | null; spelling: string }, [string]>(
+      `SELECT ${shownPath("gp.path")} AS shown, ${rootedPath("gp.path")} AS rooted, gp.spelling FROM group_paths gp WHERE gp.group_id=?`);
+    return this.db.query<{ id: string; name: string }, []>("SELECT id,name FROM groups ORDER BY name").all().map(group => ({
+      ...group, paths: paths.all(group.id).map(row => folderPath(row.shown, row.rooted) ?? row.spelling).sort((left, right) => left < right ? -1 : left > right ? 1 : 0),
+    }));
   }
 
   saveGroup(input: unknown): WorkspaceGroup {
@@ -871,11 +893,12 @@ export class RecordingQueries {
     }
     if (!name || name.length > 80 || folders.size < 2 || folders.size > 100) throw new Error("Choose a name and at least two source folders.");
     const id = string(value.id) || randomUUID();
-    const recorded = this.db.query<{ shown: string | null }, [string]>(`SELECT ${shownPath("?")} AS shown`);
+    const recorded = this.db.query<{ shown: string | null; rooted: string | null }, [string, string]>(`SELECT ${shownPath("?")} AS shown, ${rootedPath("?")} AS rooted`);
     for (const [folder, path] of folders) {
       const existing = this.db.query<{ group_id: string; spelling: string }, [string]>("SELECT group_id, spelling FROM group_paths WHERE path=?").get(folder);
       if (existing && existing.group_id !== id) throw new Error("A source folder already belongs to another group. Ungroup it first.");
-      const shown = recorded.get(folder)!.shown;
+      // A repository is a folder to group even when every recording filed under it was made in one of its worktrees.
+      const found = recorded.get(folder, folder)!, shown = folderPath(found.shown, found.rooted);
       // A group keeps a folder whose recordings have all left the index, so saving the group again must not refuse it.
       if (!existing && shown === null) throw new Error("Unknown source folder.");
       folders.set(folder, shown ?? existing?.spelling ?? path);
@@ -912,10 +935,12 @@ export class RecordingQueries {
       `SELECT count(*) AS sessions,coalesce(sum(messages),0) AS messages,coalesce(sum(tools),0) AS tools,coalesce(sum(errors),0) AS errors,coalesce(sum(warnings),0) AS malformedLines,coalesce(sum(unrecognized),0) AS unrecognizedRecords,
         coalesce(sum(degraded),0) AS degradedRecords,coalesce(sum(missing_since!=''),0) AS keptRecordings,
         coalesce(sum(warnings>0),0) AS malformedRecordings,coalesce(sum(degraded>0),0) AS degradedRecordings FROM sessions`).get()!;
-    // One row per folder, with the group that holds it, the spelling it is shown with, and its recordings.
-    const sources = this.db.query<{ folder: string; groupId: string | null; path: string; count: number; mainCount: number }, []>(
-      `SELECT s.folder, gp.group_id AS groupId, ${shownPath("s.folder")} AS path, count(*) AS count, sum(CASE WHEN s.agent=0 THEN 1 ELSE 0 END) AS mainCount
-        FROM sessions s ${groupJoin} GROUP BY s.folder ORDER BY count(*) DESC`).all();
+    // One row per source folder, with the group that holds it, the spelling it is shown with, its recordings, and
+    // how many folders inside its worktrees are filed under it.
+    const sources = this.db.query<{ folder: string; groupId: string | null; shown: string | null; rooted: string | null; count: number; mainCount: number; worktrees: number }, []>(
+      `SELECT ${sourceFolder} AS folder, ${groupId} AS groupId, ${shownPath(sourceFolder)} AS shown, ${rootedPath(sourceFolder)} AS rooted, count(*) AS count,
+        sum(CASE WHEN s.agent=0 THEN 1 ELSE 0 END) AS mainCount, count(DISTINCT CASE WHEN s.folder != ${sourceFolder} THEN s.folder END) AS worktrees
+        FROM sessions s ${groupJoin} GROUP BY ${sourceFolder} ORDER BY count(*) DESC`).all().map(({ shown, rooted, ...row }) => ({ ...row, path: folderPath(shown, rooted) ?? "" }));
     const groups = this.groups();
     if (!this.workspaceUsage) {
       const usageRows = this.db.query<UsageSummary & { workspace: string }, []>(`WITH ranked AS (
@@ -930,8 +955,9 @@ export class RecordingQueries {
     const usageByWorkspace = this.workspaceUsage;
     const held = (group: WorkspaceGroup) => sources.filter(row => row.groupId === group.id);
     const workspaces = groups.map(group => ({ ...group, grouped: true, count: held(group).reduce((sum, row) => sum + row.count, 0), mainCount: held(group).reduce((sum, row) => sum + row.mainCount, 0), usage: usageByWorkspace.get(group.id) || emptyUsage() }));
-    // A folder outside every group is a workspace of its own, identified by its key so that the id stays the same
-    // whichever spelling its latest recording carries.
+    // A source folder outside every group is a workspace of its own, identified by its key so that the id stays the
+    // same whichever spelling its latest recording carries. A repository is one whether its recordings were made in
+    // it or only in its worktrees.
     for (const source of sources) if (source.groupId === null) {
       workspaces.push({ id: source.folder || "unknown", name: pathName(source.path), paths: [source.path], count: source.count, mainCount: source.mainCount, grouped: false, usage: usageByWorkspace.get(source.folder) || emptyUsage() });
     }
@@ -939,7 +965,7 @@ export class RecordingQueries {
       ...totals, unreadableSources: this.index.scanWarnings, keptConflicts: [...this.index.keptConflicts],
       warnings: totals.malformedLines + totals.degradedRecords + this.index.scanWarnings + this.index.keptConflicts.length,
       groups, workspaces: workspaces.sort((left, right) => right.count - left.count),
-      folders: sources.map(row => ({ path: row.path, count: row.count, mainCount: row.mainCount })),
+      folders: sources.map(row => ({ path: row.path, count: row.count, mainCount: row.mainCount, worktrees: row.worktrees })),
       mainSessions: sources.reduce((sum, row) => sum + row.mainCount, 0),
       mainBookmarked: this.db.query<{ count: number }, []>("SELECT count(*) AS count FROM bookmarks b JOIN sessions s ON b.session_id=s.id WHERE s.agent=0").get()!.count,
       bookmarked: this.db.query<{ count: number }, []>("SELECT count(*) AS count FROM bookmarks b JOIN sessions s ON b.session_id=s.id").get()!.count,

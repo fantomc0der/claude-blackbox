@@ -3,7 +3,8 @@ import type { JSX } from "@solidjs/web";
 import type { Catalog, WorkspaceGroup } from "../../shared/types";
 import { request } from "../lib/api";
 import { rememberFocus } from "../lib/dismissable";
-import { folderKey, sameFolder } from "../../shared/folders";
+import { folderKey, sameFolder, worktree } from "../../shared/folders";
+import { folderName } from "../lib/format";
 import { selectFolders, sourceFolders, type SourceFolder } from "../lib/workspaces";
 import { Icon } from "./icon";
 
@@ -31,7 +32,13 @@ export function WorkspaceDialog(props: { catalog: Catalog; subagents: boolean; o
   };
   // A folder another group already holds is listed but cannot be chosen, so select-all leaves it alone.
   const claimed = (source: SourceFolder) => Boolean(source.group && source.group !== editing());
-  const state = (source: SourceFolder) => [claimed(source) ? "Already grouped" : "", !source.count ? "No recordings left" : !source.mainCount ? "Subagent recordings only" : ""].filter(Boolean).join(" · ");
+  // A repository stands for its worktrees, and a worktree is listed on its own only where a group names it.
+  const state = (source: SourceFolder) => [
+    claimed(source) ? "Already grouped" : "",
+    worktree(source.path) ? `Worktree of ${folderName(worktree(source.path)!.root)}` : "",
+    source.worktrees ? `Includes ${source.worktrees} worktree folder${source.worktrees === 1 ? "" : "s"}` : "",
+    !source.count ? "No recordings left" : !source.mainCount ? "Subagent recordings only" : "",
+  ].filter(Boolean).join(" · ");
   const selectable = createMemo(() => sources().filter(source => !claimed(source)).map(source => source.path));
   const selectedInView = createMemo(() => { const chosen = new Set(paths().map(folderKey)); return selectable().filter(path => chosen.has(folderKey(path))).length; });
   onSettled(() => { dialog.showModal(); return () => restore(dialog); });

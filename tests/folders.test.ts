@@ -93,7 +93,7 @@ describe("folders in the index", () => {
       ["/work/Orbit", "Orbit", ["/work/Orbit"], 1, 1, 8], ["/work/orbit", "orbit", ["/work/orbit"], 1, 1, 16], ["c:\\work\\orbit", "orbit", [lower], 3, 2, 7],
     ]);
     expect(catalog.folders.sort((left, right) => left.path.localeCompare(right.path))).toEqual([
-      { path: "/work/orbit", count: 1, mainCount: 1 }, { path: "/work/Orbit", count: 1, mainCount: 1 }, { path: lower, count: 3, mainCount: 2 },
+      { path: "/work/orbit", count: 1, mainCount: 1, worktrees: 0 }, { path: "/work/Orbit", count: 1, mainCount: 1, worktrees: 0 }, { path: lower, count: 3, mainCount: 2, worktrees: 0 },
     ].sort((left, right) => left.path.localeCompare(right.path)));
     expect(catalog.sessions).toBe(5);
     // Each recording keeps the working directory Claude Code wrote, on its row and on its records.

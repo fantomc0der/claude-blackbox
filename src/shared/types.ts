@@ -196,13 +196,17 @@ export interface WorkspaceGroup {
 }
 
 /**
- * One recorded working directory: every recording made in it under any spelling, and how many of those are main
- * sessions. `path` is the spelling of its most recently updated recording.
+ * One source folder: every recording filed under it, under any spelling, and how many of those are main sessions. A
+ * recording made in a repository's worktree (`<repository>/.claude/worktrees/<name>`) is filed under the repository,
+ * unless a group names the worktree's folder itself, which then is a source folder of its own. `worktrees` counts the
+ * folders inside worktrees that are filed under this one. `path` is the spelling of the folder's most recently updated
+ * recording, or for a repository recorded only in its worktrees, the spelling the latest of them gives it.
  */
 export interface FolderCount {
   path: string;
   count: number;
   mainCount: number;
+  worktrees: number;
 }
 
 /**

@@ -1,5 +1,5 @@
 import type { Catalog, FolderCount, Workspace } from "../../shared/types";
-import { folderKey, sameFolder } from "../../shared/folders";
+import { folderKey, rootKey, sameFolder } from "../../shared/folders";
 
 export type WorkspaceSort = "sessions" | "cost" | "name";
 const names = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
@@ -26,17 +26,26 @@ export function shownCount(entry: { count: number; mainCount?: number }, agents:
 /**
  * The workspace a `workspace` URL value names. A group is named by its id, and a folder outside every group by its
  * folder key, so a URL that carries any spelling of the folder, as one written before folders had keys does, still
- * names its workspace.
+ * names its workspace. A folder inside a repository's worktree is filed under the repository, so a URL that names
+ * the worktree, as one written before worktrees were filed there does, names the repository's workspace.
  */
 export function findWorkspace(workspaces: readonly Workspace[], value: string | null): Workspace | undefined {
   if (!value) return undefined;
-  return workspaces.find(workspace => workspace.id === value) ?? workspaces.find(workspace => !workspace.grouped && workspace.id === folderKey(value));
+  return workspaces.find(workspace => workspace.id === value) ?? workspaces.find(workspace => !workspace.grouped && workspace.id === rootKey(value));
 }
 
-export interface SourceFolder { path: string; group: string; count: number; mainCount: number }
+export interface SourceFolder { path: string; group: string; count: number; mainCount: number; worktrees: number }
+
+/** How many folders inside worktrees are filed under a workspace's folders, which its count and cost include. */
+export function worktreeFolders(workspace: Workspace, folders: FolderCount[]): number {
+  const paths = new Set(workspace.paths.map(folderKey));
+  return folders.reduce((sum, folder) => sum + (paths.has(folderKey(folder.path)) ? folder.worktrees : 0), 0);
+}
 
 /**
- * The folders the grouping dialog offers, sorted by path, each with the group that already claims it. A folder is
+ * The folders the grouping dialog offers, sorted by path, each with the group that already claims it. These are the
+ * catalog's source folders, so a repository stands for the worktrees filed under it and a worktree is listed on its
+ * own only where a group names it. A folder is
  * listed when it has recordings to show under `agents`, as the sidebar lists its workspace, or when `keep` names it:
  * the folders of the group being edited stay listed, so one that holds only subagent recordings, or none any more,
  * can still be taken out of the group. `filter` narrows the list by path. Folders are matched by key, so a path
@@ -45,7 +54,7 @@ export interface SourceFolder { path: string; group: string; count: number; main
 export function sourceFolders(catalog: Pick<Catalog, "workspaces" | "folders">, options: { agents: boolean; keep?: readonly string[]; filter?: string }): SourceFolder[] {
   const counts = new Map(catalog.folders.map(folder => [folderKey(folder.path), folder]));
   const keep = new Set(options.keep?.map(folderKey)), matches = folderMatcher(options.filter || "");
-  return catalog.workspaces.flatMap(workspace => workspace.paths.map(path => ({ path, group: workspace.grouped ? workspace.id : "", count: counts.get(folderKey(path))?.count ?? 0, mainCount: counts.get(folderKey(path))?.mainCount ?? 0 })))
+  return catalog.workspaces.flatMap(workspace => workspace.paths.map(path => { const folder = counts.get(folderKey(path)); return { path, group: workspace.grouped ? workspace.id : "", count: folder?.count ?? 0, mainCount: folder?.mainCount ?? 0, worktrees: folder?.worktrees ?? 0 }; }))
     .filter(source => (keep.has(folderKey(source.path)) || shownCount(source, options.agents) > 0) && matches(source.path))
     .sort((left, right) => left.path.localeCompare(right.path));
 }
