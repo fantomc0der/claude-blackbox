@@ -43,7 +43,7 @@ Usage totals always include the subagent recordings that match the other filters
 
 ## Attribution and filters
 
-Folder attribution follows each recording's original working directory, consistent with workspace grouping; it does not split a recording when later events change directory. Date, model, search and other filters select **whole recordings**, not individual usage requests (date filters use the recording's last activity). Missing usage is not zero spend: the expanded summary shows how many matching recordings report usage. Partial-cent costs display as `<$0.01` rather than `$0.00`.
+Folder attribution follows each recording's original working directory, consistent with workspace grouping, and counts [every spelling of one folder](library.md#workspaces) as that folder; it does not split a recording when later events change directory. Date, model, search and other filters select **whole recordings**, not individual usage requests (date filters use the recording's last activity). Missing usage is not zero spend: the expanded summary shows how many matching recordings report usage. Partial-cent costs display as `<$0.01` rather than `$0.00`.
 
 ## Index upgrades
 

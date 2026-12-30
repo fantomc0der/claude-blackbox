@@ -1,6 +1,9 @@
 import type { Page } from "@playwright/test";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import packageJson from "../package.json";
 import { expect, test } from "./harness";
+import { recorder } from "./server";
 
 const measure = (page: Page) => page.locator(".sidebar").evaluate(sidebar => ({
   list: (sidebar.querySelector(".workspace-nav") as HTMLElement).clientHeight,
@@ -345,5 +348,59 @@ test("a group's subagent-only folder stays editable in the dialog and out of the
   } finally {
     const status = await page.evaluate(id => fetch(`/api/groups/${id}`, { method: "DELETE", headers: { "Content-Type": "application/json" } }).then(response => response.status), group.id);
     expect(status).toBe(200);
+  }
+});
+
+// Claude Code's clients spell one Windows folder with either case of its drive letter.
+test("a folder recorded under two spellings is one workspace, one grouping folder, and one source", async ({ page }) => {
+  const folder = resolve(".blackbox/e2e/projects/folder-spellings");
+  const upper = "C:\\synthetic\\tidewarren", lower = "c:\\synthetic\\tidewarren";
+  const recording = (name: string, cwd: string, hour: number, costUSD: number) => [
+    { uuid: `${name}-0`, type: "user", cwd, sessionId: name, timestamp: `2026-01-03T${hour}:00:00Z`, message: { role: "user", content: `Tidewarren spelling verification ${name}` } },
+    { uuid: `${name}-1`, type: "assistant", cwd, sessionId: name, requestId: `request-${name}`, costUSD, timestamp: `2026-01-03T${hour}:01:00Z`,
+      message: { id: `message-${name}`, role: "assistant", content: "Recorded.", model: "claude-sonnet-4-5", usage: { input_tokens: 1000, output_tokens: 200 } } },
+  ].map(entry => JSON.stringify(entry)).join("\n") + "\n";
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, "spelling-upper.jsonl"), recording("spelling-upper", upper, 10, 1.25));
+  await writeFile(join(folder, "spelling-lower.jsonl"), recording("spelling-lower", lower, 11, 2.5));
+  let group: { id: string } | undefined;
+  try {
+    await recorder.scan();
+    await page.goto("/");
+    const row = page.locator(".workspace-nav-item").filter({ hasText: "tidewarren" });
+    await expect(row).toHaveCount(1);
+    await expect(row.locator(".nav-count")).toHaveText("2");
+    // One folder, named by the spelling of its latest recording, with the cost of both.
+    await expect(row).toHaveAttribute("title", `${lower}\n2 sessions · All-time cost including subagents (recorded or estimated): $3.75`);
+    await row.click();
+    await expect(row).toHaveAttribute("aria-current", "page");
+    await expect(page.locator(".session-row")).toHaveCount(2);
+    // A link written with the other spelling, as one saved before the folders merged is, opens the same workspace.
+    await page.goto(`/?workspace=${encodeURIComponent(upper)}`);
+    await expect(row).toHaveAttribute("aria-current", "page");
+    await expect(page.locator(".breadcrumbs")).toContainText("tidewarren");
+    await expect(page.locator(".session-row")).toHaveCount(2);
+    await page.getByRole("button", { name: "Group workspaces", exact: true }).click();
+    const offered = page.locator("dialog.workspace-dialog .source-option").filter({ hasText: "tidewarren" });
+    await expect(offered).toHaveCount(1);
+    await expect(offered).toContainText(lower);
+    await page.keyboard.press("Escape");
+    // A group saved with one spelling holds the folder, and its source filter lists and selects it once.
+    group = await page.evaluate(async path => {
+      const response = await fetch("/api/groups", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "Spelling coverage", paths: ["/synthetic/workspaces/orbit", path] }) });
+      return await response.json() as { id: string };
+    }, upper);
+    await page.goto(`/?workspace=${group.id}&cwd=${encodeURIComponent(upper)}`);
+    const source = page.locator("select[aria-label='Original source']");
+    await expect(source.locator("option")).toHaveText(["All source folders", "/synthetic/workspaces/orbit", lower]);
+    await expect(source).toHaveValue(lower);
+    await expect(page.locator(".session-row")).toHaveCount(2);
+    await expect(page.locator(".workspace-nav-item").filter({ hasText: "tidewarren" })).toHaveCount(0);
+  } finally {
+    if (group) expect(await page.evaluate(id => fetch(`/api/groups/${id}`, { method: "DELETE", headers: { "Content-Type": "application/json" } }).then(response => response.status), group.id)).toBe(200);
+    // The index keeps a recording whose file is gone, so the two are removed from it as well as from disk.
+    await rm(folder, { recursive: true, force: true });
+    await recorder.scan();
+    for (const { id } of recorder.db.query<{ id: string }, []>("SELECT id FROM sessions WHERE missing_since!=''").all()) recorder.queries.remove(id);
   }
 });

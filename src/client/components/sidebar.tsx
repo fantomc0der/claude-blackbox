@@ -3,7 +3,7 @@ import packageJson from "../../../package.json";
 import type { Catalog, IndexProgress } from "../../shared/types";
 import { compact, usageCost } from "../lib/format";
 import type { Navigate } from "../lib/location";
-import { shownCount, visibleWorkspaces, workspaceSort } from "../lib/workspaces";
+import { findWorkspace, shownCount, visibleWorkspaces, workspaceSort } from "../lib/workspaces";
 import { Icon } from "./icon";
 import { IndexStatus } from "./index-status";
 import { ReadingWidthControl } from "./reading-width-control";
@@ -29,6 +29,8 @@ export function Sidebar(props: { catalog: Catalog | null; indexing: IndexProgres
     .filter(workspace => workspace.count > 0), sort(), filter()));
   const workspaceIds = createMemo(() => workspaces().map(workspace => workspace.id));
   const workspaceById = createMemo(() => new Map(workspaces().map(workspace => [workspace.id, workspace])));
+  // The URL may name a folder by any of its spellings, so the selected row is found through the workspace it names.
+  const selected = createMemo(() => findWorkspace(props.catalog?.workspaces || [], props.params.get("workspace"))?.id);
   const sessions = () => includesSubagents(props.params) ? props.catalog?.sessions : props.catalog?.mainSessions ?? props.catalog?.sessions;
   const bookmarked = () => includesSubagents(props.params) ? props.catalog?.bookmarked : props.catalog?.mainBookmarked ?? props.catalog?.bookmarked;
   createEffect(() => filterOpen(), open => { if (open) filterInput.focus(); });
@@ -65,7 +67,7 @@ export function Sidebar(props: { catalog: Catalog | null; indexing: IndexProgres
     </div>
     <nav class="workspace-nav" aria-label="Workspaces"><For each={workspaceIds()}>{id => {
       const workspace = () => workspaceById().get(id)!;
-      return <button title={`${workspace().paths.join("\n")}\n${workspace().count} sessions · All-time cost including subagents (recorded or estimated): ${usageCost(workspace().usage)}`} aria-current={props.params.get("workspace") === id ? "page" : undefined} class={['nav-item workspace-nav-item', { selected: props.params.get("workspace") === id }]} onClick={() => select({ workspace: id })}>
+      return <button title={`${workspace().paths.join("\n")}\n${workspace().count} sessions · All-time cost including subagents (recorded or estimated): ${usageCost(workspace().usage)}`} aria-current={selected() === id ? "page" : undefined} class={['nav-item workspace-nav-item', { selected: selected() === id }]} onClick={() => select({ workspace: id })}>
         <Icon name={workspace().grouped ? "merge" : "folder"} size={16} /><span>{workspace().name}</span><Show when={workspace().grouped}><small>{workspace().paths.length} folders, one history</small></Show><span class="nav-count" title={sort() === "cost" ? `All-time cost including subagents (recorded or estimated): ${usageCost(workspace().usage)}. A + means some requests are unpriced.` : `${workspace().count} sessions`}>{sort() === "cost" ? usageCost(workspace().usage) : workspace().count}</span>
       </button>;
     }}</For><Show when={props.catalog && !workspaces().length}><div class="nav-empty" role="status"><p>{!props.catalog?.workspaces.length ? "Your projects will appear here once a session is recorded." : filter() ? "No matching workspaces." : "No workspaces with visible sessions."}</p><Show when={filter() && props.catalog?.workspaces.length}><button class="text-button" onClick={() => { setFilter(""); filterInput.focus(); }}>Clear filter</button></Show></div></Show></nav>

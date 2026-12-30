@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { recordedVersion, unrecognizedKind } from "../shared/records";
+import { folderKey } from "../shared/folders";
 import { isFacetValue } from "./facets";
 import { decidedResults, explicitTitle, normalize, object, requestMessageType } from "./normalize";
 
@@ -12,8 +13,9 @@ import { decidedResults, explicitTitle, normalize, object, requestMessageType } 
  * before `Recorder.open()` returns, which `src/server/cli.ts` awaits before it binds the HTTP port, so it holds only
  * work that is cheap at any index size because it reads no `events` rows: the idempotent shape convergence
  * (`CREATE ... IF NOT EXISTS`, and `ALTER TABLE ... ADD COLUMN` behind `PRAGMA table_info`), the full reset of an
- * index older than version 6, and the version 7 step that rewrites `sessions` values from values each row already
- * holds. A step that reads the `events` table, every event or the stored records of every recording, belongs in this
+ * index older than version 6, the version 7 step that rewrites `sessions` values from values each row already holds,
+ * and the version 21 fill (`keyFolders()`), which does the same and is also listed here, where its version advances
+ * in order. A step that reads the `events` table, every event or the stored records of every recording, belongs in this
  * list instead, so a large index upgrades behind a server that is already answering instead of delaying the window.
  *
  * The same rule picks a step's shape here, because the server answers requests on the thread that runs the step, and
@@ -39,7 +41,7 @@ import { decidedResults, explicitTitle, normalize, object, requestMessageType } 
  */
 
 /** The version a fully upgraded index reports in `PRAGMA user_version`; the constructor refuses to open a newer one. */
-export const indexVersion = 20;
+export const indexVersion = 21;
 
 /** The row a per-recording step fills: a recording's id and `sessions.named`, the rank of its explicit title. */
 export interface UpgradeSession { readonly id: string; readonly named: number }
@@ -70,6 +72,39 @@ const version17DecisionTexts = [
 ];
 // The record types version 20 first recognizes, which an earlier build counted in `sessions.unrecognized`.
 const version20Types = ["data-flow-records", "data-flow-incomplete", "call-started", "derived-from", "session-owner", "api-request-route", "tools-used"];
+
+/**
+ * The version 21 fill: gives every recording the key of its folder and turns the path each group holds into that key.
+ * It reads `sessions.cwd` and the groups and no recording file or event, so a kept recording is filled like any other,
+ * and nothing is marked for re-reading. A second run changes nothing, which lets the constructor of `Recorder` run it
+ * before the port binds as well as `reconcile()` in its place in the list below.
+ *
+ * `group_paths.path` is a primary key, so a folder belongs to one group. Rows whose paths are spellings of one folder
+ * collapse to one row: the group created first keeps the folder (`groups.rowid`, and within a group the row stored
+ * first), with the spelling that row held, and the other rows are deleted. No recording is lost by that: the
+ * recordings of every spelling carry the same key and so follow the folder into the group that kept it. A group that
+ * lost a folder to an older group keeps its name and its other folders.
+ */
+export function keyFolders(db: Database): void {
+  const key = db.query("UPDATE sessions SET folder=? WHERE id=?");
+  for (const row of db.query<{ id: string; cwd: string; folder: string }, []>("SELECT id, cwd, folder FROM sessions").all()) {
+    if (folderKey(row.cwd) !== row.folder) key.run(folderKey(row.cwd), row.id);
+  }
+  const held = db.query<{ row: number; path: string; spelling: string }, []>(`SELECT gp.rowid AS row, gp.path, gp.spelling FROM group_paths gp
+    LEFT JOIN groups g ON g.id=gp.group_id ORDER BY g.rowid IS NULL, g.rowid, gp.rowid`).all();
+  const kept = new Map<string, { row: number; path: string; spelling: string }>();
+  const drop = db.query("DELETE FROM group_paths WHERE rowid=?");
+  for (const row of held) {
+    if (kept.has(folderKey(row.path))) drop.run(row.row);
+    else kept.set(folderKey(row.path), row);
+  }
+  // The rows that lost are gone by now, so no kept row's key is still another row's path.
+  const rewrite = db.query("UPDATE group_paths SET path=?, spelling=? WHERE rowid=?");
+  for (const [folder, row] of kept) {
+    const spelling = row.spelling || row.path;
+    if (folder !== row.path || spelling !== row.spelling) rewrite.run(folder, spelling, row.row);
+  }
+}
 
 export const migrations: readonly Migration[] = [
   // Version 15 marks every recording for re-reading. It stands for versions 8 to 15, which each once marked only the
@@ -238,6 +273,12 @@ export const migrations: readonly Migration[] = [
       };
     },
   },
+  // Version 21 identifies a folder by `folderKey()` of its path instead of by the path as Claude Code recorded it, so
+  // `C:\work\orbit` and `c:\work\orbit` are one workspace: `sessions.folder` holds the key of `sessions.cwd`, and
+  // `group_paths.path` holds the key of the folder a group took, beside the spelling it took it with. The constructor
+  // adds the two columns and has already run this fill, so the step finds nothing left to change. It is listed to
+  // advance the version in its order, behind the steps before it.
+  { version: 21, apply: keyFolders },
 ];
 
 /** The step that writes `version`, for a test that applies one step on its own; throws when no step in the list does. */

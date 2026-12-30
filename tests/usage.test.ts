@@ -290,7 +290,7 @@ describe("indexed usage", () => {
     await setup.write("clone", [record("clone", { cwd: "C:\\work\\clone", costUSD: 2 })]);
     const recorder = await setup.open();
     const query = spyOn(recorder.db, "query");
-    const aggregations = () => query.mock.calls.filter(([sql]) => sql.includes("PARTITION BY coalesce(gp.group_id,s.cwd)")).length;
+    const aggregations = () => query.mock.calls.filter(([sql]) => sql.includes("PARTITION BY coalesce(gp.group_id, s.folder)")).length;
     try {
       const first = await recorder.queries.catalog();
       expect((await recorder.queries.catalog()).workspaces).toEqual(first.workspaces);

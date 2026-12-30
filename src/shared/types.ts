@@ -118,6 +118,7 @@ export interface RecordedCostTotal {
   recordings: number;
 }
 
+/** The usage of one folder's recordings in a selection. `cwd` is the spelling the catalog shows the folder with. */
 export interface DirectoryUsage {
   cwd: string;
   sessions: number;
@@ -173,6 +174,11 @@ export interface Session {
   matchRole?: ReplayEvent["role"];
 }
 
+/**
+ * A group, or a folder outside every group. A group's `id` is the group's own, and a folder's is its folder key
+ * (`folderKey()` in `./folders`), or `unknown` for recordings that name no folder. `paths` holds one spelling for each
+ * folder, the same one `Catalog.folders` and `Catalog.groups` list it with.
+ */
 export interface Workspace {
   id: string;
   name: string;
@@ -189,7 +195,10 @@ export interface WorkspaceGroup {
   paths: string[];
 }
 
-/** One recorded working directory: every recording made in it, and how many of those are main sessions. */
+/**
+ * One recorded working directory: every recording made in it under any spelling, and how many of those are main
+ * sessions. `path` is the spelling of its most recently updated recording.
+ */
 export interface FolderCount {
   path: string;
   count: number;
