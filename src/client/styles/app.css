@@ -334,6 +334,7 @@
   .source-option small { display: block; color: var(--muted); font-size: var(--text-meta); }
   .source-option > svg { color: #919f86; }
   .source-option.disabled { opacity: .45; }
+  .source-agents { display: flex; align-items: center; gap: 8px; margin-top: 10px; color: var(--muted); font-size: var(--text-meta); line-height: 1.5; }
   .dialog-footer { display: flex; gap: 10px; align-items: center; justify-content: space-between; margin-top: 22px; }
   .dialog-footer > span { display: inline-flex; gap: 6px; align-items: center; font-size: var(--text-meta); color: #98a38e; }
   .existing-groups { border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: 15px 0 6px; margin-top: 20px; }
@@ -566,7 +567,7 @@
     .bookmark-toggle { margin-top: -2px; }
     .workspace-controls select, .workspace-filter input, .sidebar-select select { min-height: 44px; }
     .source-filter { min-height: 44px; }
-    .source-option, .source-all { min-height: 44px; }
+    .source-option, .source-all, .source-agents { min-height: 44px; }
     .source-options { scroll-padding-top: 45px; }
     .session-details-menu dd button { position: relative; }
     .session-details-menu dd button::after { content: ""; position: absolute; inset: -13px 0; }

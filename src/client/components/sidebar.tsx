@@ -3,7 +3,7 @@ import packageJson from "../../../package.json";
 import type { Catalog, IndexProgress } from "../../shared/types";
 import { compact, usageCost } from "../lib/format";
 import type { Navigate } from "../lib/location";
-import { visibleWorkspaces, workspaceSort } from "../lib/workspaces";
+import { shownCount, visibleWorkspaces, workspaceSort } from "../lib/workspaces";
 import { Icon } from "./icon";
 import { IndexStatus } from "./index-status";
 import { ReadingWidthControl } from "./reading-width-control";
@@ -25,7 +25,7 @@ export function Sidebar(props: { catalog: Catalog | null; indexing: IndexProgres
   let filterInput!: HTMLInputElement;
   let filterButton!: HTMLButtonElement;
   const workspaces = createMemo(() => visibleWorkspaces((props.catalog?.workspaces || [])
-    .map(workspace => includesSubagents(props.params) ? workspace : { ...workspace, count: workspace.mainCount ?? workspace.count })
+    .map(workspace => ({ ...workspace, count: shownCount(workspace, includesSubagents(props.params)) }))
     .filter(workspace => workspace.count > 0), sort(), filter()));
   const workspaceIds = createMemo(() => workspaces().map(workspace => workspace.id));
   const workspaceById = createMemo(() => new Map(workspaces().map(workspace => [workspace.id, workspace])));

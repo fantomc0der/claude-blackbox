@@ -462,3 +462,29 @@ test("the remove route takes a kept recording only, under the same checks as eve
   expect([removed.status, await removed.json(), removed.headers.get("X-Blackbox-Change")]).toEqual([200, { removed: [id], remaining: 0 }, String(changes + 1)]);
   expect((await handler(new Request(url, { method: "DELETE", headers: own }))).status).toBe(404);
 });
+
+test("a group keeps a folder whose recordings were all removed, and can still be saved with it", async () => {
+  const setup = await fixture();
+  const gone = await setup.write("session-a", [record("Group the Tamsin folder", { cwd: "/synthetic/tamsin" })]);
+  await setup.write("session-b", [record("Another session", { sessionId: "session-b" })]);
+  await setup.write("agent-worker", [record("Delegated work", { sessionId: "session-b", cwd: "/synthetic/project/.claude/worktrees/agent-a1" })]);
+  const recorder = await setup.open();
+  const byPath = async () => (await recorder.queries.catalog()).folders.sort((left, right) => left.path.localeCompare(right.path));
+  // Every recorded folder is counted apart, so a list can tell one that holds only subagent recordings.
+  expect(await byPath()).toEqual([
+    { path: "/synthetic/project", count: 1, mainCount: 1 }, { path: "/synthetic/project/.claude/worktrees/agent-a1", count: 1, mainCount: 0 },
+    { path: "/synthetic/tamsin", count: 1, mainCount: 1 },
+  ]);
+  const group = recorder.queries.saveGroup({ name: "Together", paths: ["/synthetic/project", "/synthetic/tamsin"] });
+  const id = recorder.queries.list(new URLSearchParams({ q: "Tamsin" })).items[0].id;
+  await rm(gone);
+  await recorder.scan();
+  recorder.queries.remove(id);
+  expect((await byPath()).map(folder => folder.path)).toEqual(["/synthetic/project", "/synthetic/project/.claude/worktrees/agent-a1"]);
+  expect((await recorder.queries.catalog()).workspaces.find(workspace => workspace.id === group.id)).toMatchObject({ paths: group.paths, count: 1, mainCount: 1 });
+  expect(recorder.queries.saveGroup({ id: group.id, name: "Renamed", paths: group.paths })).toEqual({ ...group, name: "Renamed" });
+  // The folder still belongs to its group, and a folder without recordings cannot start or join another one.
+  expect(() => recorder.queries.saveGroup({ name: "Other", paths: ["/synthetic/tamsin", "/synthetic/project/.claude/worktrees/agent-a1"] })).toThrow("already belongs to another group");
+  recorder.queries.deleteGroup(group.id);
+  expect(() => recorder.queries.saveGroup({ name: "Other", paths: ["/synthetic/tamsin", "/synthetic/project"] })).toThrow("Unknown source folder");
+});

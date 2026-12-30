@@ -7,8 +7,9 @@ import type { Navigate } from "../lib/location";
 import { clearReplayFilters, matchReplayKind } from "../lib/replay-filters";
 import { withSelectedOption } from "../lib/filter-options";
 import { createProlonged } from "../lib/prolonged";
+import { shownPaths } from "../lib/workspaces";
 import { Icon } from "./icon";
-import { SubagentToggle } from "./subagent-toggle";
+import { includesSubagents, SubagentToggle } from "./subagent-toggle";
 import { Highlight } from "./highlight";
 import { UsageBreakdown, UsagePanel } from "./usage-panel";
 
@@ -34,6 +35,8 @@ export function Library(props: LibraryProps) {
   const closeFilters = () => { filters.open = false; filters.querySelector("summary")!.focus(); };
   const selected = () => props.params.get("session");
   const workspace = () => props.catalog?.workspaces.find(workspace => workspace.id === props.params.get("workspace"));
+  // The source filter offers the folders that have recordings to list, as the sidebar offers workspaces.
+  const sourcePaths = () => { const current = workspace(); return current ? shownPaths(current, props.catalog?.folders || [], includesSubagents(props.params), props.params.get("cwd")) : []; };
   const filter = (values: Record<string, string | null>) => props.navigate({ offset: null, ...values });
   const archiveKeys = ["q", "workspace", "cwd", "days", "bookmarked", "errors", "edits", "model", "effort", "effortMissing", "version", "tool", "branch", "after", "before", "agents", "active", "pricing", "minCost", "maxCost", "minTokens", "maxTokens", "minRecords", "maxRecords"];
   const clear = () => {
@@ -101,7 +104,7 @@ export function Library(props: LibraryProps) {
         <label>Effort<select aria-label="Effort" value={props.params.get("effortMissing") === "1" ? "missing" : props.params.get("effort") ? `recorded:${props.params.get("effort")}` : ""} onChange={event => { const value = event.currentTarget.value; filter({ effort: value.startsWith("recorded:") ? value.slice(9) : null, effortMissing: value === "missing" ? "1" : null }); }}><option value="">Any effort</option><For each={withSelectedOption(props.catalog?.efforts || [], props.params.get("effort") || "")}>{effort => <option value={`recorded:${effort}`}>{effort}</option>}</For><option value="missing">Not recorded</option></select></label>
         <label>Claude Code version<select aria-label="Claude Code version" value={props.params.get("version") || ""} onChange={event => filter({ version: event.currentTarget.value || null })}><option value="">Any version</option><For each={withSelectedOption(props.catalog?.versions || [], props.params.get("version") || "")}>{version => <option value={version}>{version}</option>}</For></select></label>
         <label>Last activity<select value={props.params.get("days") || ""} onChange={event => filter({ days: event.currentTarget.value || null, after: null, before: null })}><option value="">Any time</option><option value="1">Last 24 hours</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select></label>
-        <Show when={workspace()}><label>Original source<select aria-label="Original source" value={props.params.get("cwd") || ""} onChange={event => filter({ cwd: event.currentTarget.value || null })}><option value="">All source folders</option><For each={workspace()?.paths || []}>{path => <option value={path}>{path || "Unknown source"}</option>}</For></select></label></Show>
+        <Show when={workspace()}><label>Original source<select aria-label="Original source" value={props.params.get("cwd") || ""} onChange={event => filter({ cwd: event.currentTarget.value || null })}><option value="">All source folders</option><For each={sourcePaths()}>{path => <option value={path}>{path || "Unknown source"}</option>}</For></select></label></Show>
         <label>Tool used<select value={props.params.get("tool") || ""} onChange={event => filter({ tool: event.currentTarget.value || null })}><option value="">Any tool</option><option value="mcp__">All MCP tools</option><For each={withSelectedOption(props.catalog?.toolsUsed || [], props.params.get("tool") || "").filter(tool => tool !== "mcp__")}>{tool => <option value={tool}>{tool}</option>}</For></select></label>
         <label>Git branch<input placeholder="Exact branch name" value={props.params.get("branch") || ""} onChange={event => filter({ branch: event.currentTarget.value.trim() || null })} /></label>
         <div class="date-fields"><label>From<input type="date" value={props.params.get("after") || ""} onChange={event => filter({ after: event.currentTarget.value || null, days: null })} /></label><label>Through<input type="date" value={props.params.get("before") || ""} onChange={event => filter({ before: event.currentTarget.value || null, days: null })} /></label></div>

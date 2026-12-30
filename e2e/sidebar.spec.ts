@@ -283,3 +283,67 @@ test("selecting all in the grouping dialog skips folders another group already h
     expect(status).toBe(200);
   }
 });
+
+test("the grouping dialog offers the folders the sidebar lists, and subagent-only folders on request", async ({ page }) => {
+  const worktree = "/synthetic/delegated-worktree";
+  const dialog = page.locator("dialog.workspace-dialog");
+  const options = dialog.locator(".source-option");
+  const include = dialog.getByRole("checkbox", { name: /only subagent recordings$/ });
+  const summary = dialog.locator(".source-label > span:last-child");
+  const open = () => page.getByRole("button", { name: "Group workspaces", exact: true }).click();
+  // Every sidebar workspace names its folders on the first lines of its title.
+  const inSidebar = async () => (await page.locator(".workspace-nav-item").evaluateAll(items => items.flatMap(item => item.getAttribute("title")!.split("\n").slice(0, -1)))).map(path => path || "Unknown source").sort();
+  const inDialog = async () => (await options.evaluateAll(rows => rows.map(row => row.querySelector("span")!.firstChild!.textContent!))).sort();
+  await page.goto("/");
+  await expect(page.locator(".workspace-nav-item").first()).toBeVisible();
+  await open();
+  await expect(include).not.toBeChecked();
+  expect(await inDialog()).toEqual(await inSidebar());
+  expect(await inDialog()).not.toContain(worktree);
+  // The folders left out are one tick away, and say why the sidebar has no workspace for them.
+  await include.check();
+  const row = options.filter({ hasText: worktree });
+  await expect(row).toContainText("Subagent recordings only");
+  await row.getByRole("checkbox").check();
+  await expect(summary).toHaveText("1 selected");
+  await include.uncheck();
+  await expect(row).toHaveCount(0);
+  await expect(summary).toHaveText("0 selected");
+  await page.keyboard.press("Escape");
+  // With Show subagents on, the sidebar lists those workspaces and the dialog opens with their folders.
+  await page.locator(".library").getByRole("button", { name: "Show subagents", exact: true }).click();
+  await expect(page.locator(".workspace-nav-item").filter({ hasText: "delegated-worktree" })).toBeVisible();
+  await open();
+  await expect(include).toBeChecked();
+  expect(await inDialog()).toEqual(await inSidebar());
+  await expect(row).toBeVisible();
+});
+
+test("a group's subagent-only folder stays editable in the dialog and out of the main-session source filter", async ({ page }) => {
+  const worktree = "/synthetic/delegated-worktree";
+  await page.goto("/");
+  const group = await page.evaluate(async path => {
+    const response = await fetch("/api/groups", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "Worktree coverage", paths: ["/synthetic/workspaces/orbit", path] }) });
+    return await response.json() as { id: string };
+  }, worktree);
+  try {
+    await page.goto(`/?workspace=${group.id}`);
+    const sources = page.locator("select[aria-label='Original source'] option");
+    await expect(sources).toHaveText(["All source folders", "/synthetic/workspaces/orbit"]);
+    await page.locator(".library").getByRole("button", { name: "Show subagents", exact: true }).click();
+    await expect(sources).toHaveText(["All source folders", worktree, "/synthetic/workspaces/orbit"]);
+    await page.locator(".library").getByRole("button", { name: "Show subagents", exact: true }).click();
+    await page.getByRole("button", { name: "Group workspaces", exact: true }).click();
+    const dialog = page.locator("dialog.workspace-dialog");
+    const row = dialog.locator(".source-option").filter({ hasText: worktree });
+    await expect(row).toHaveCount(0);
+    await dialog.locator(".existing-group").filter({ hasText: "Worktree coverage" }).getByRole("button", { name: "Edit" }).click();
+    await expect(row).toContainText("Subagent recordings only");
+    await expect(row).not.toContainText("Already grouped");
+    await expect(row.getByRole("checkbox")).toBeChecked();
+    await expect(dialog.locator(".source-label > span:last-child")).toHaveText("2 selected");
+  } finally {
+    const status = await page.evaluate(id => fetch(`/api/groups/${id}`, { method: "DELETE", headers: { "Content-Type": "application/json" } }).then(response => response.status), group.id);
+    expect(status).toBe(200);
+  }
+});
