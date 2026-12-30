@@ -548,15 +548,18 @@ describe("indexed usage", () => {
     expect(page.items.find(session => session.title === "No usage data")?.usage).toEqual(emptyUsage());
   });
 
-  test("rebuilds usage after truncation, replacement and source deletion", async () => {
+  test("rebuilds usage after truncation and replacement, and keeps it with a recording whose file is gone until that is removed", async () => {
     const setup = await fixture();
     const file = await setup.write("session-a", [record("one"), record("two")]);
     const recorder = await setup.open();
     await writeFile(file, JSON.stringify(record("replacement")) + "\n");
     await recorder.scan();
     expect(recorder.queries.list(new URLSearchParams()).usage.requests).toBe(1);
+    const kept = recorder.queries.list(new URLSearchParams()).usage;
     await rm(file);
     await recorder.scan();
+    expect(recorder.queries.list(new URLSearchParams()).usage).toEqual(kept);
+    recorder.queries.remove(recorder.queries.list(new URLSearchParams()).items[0].id);
     expect(recorder.queries.list(new URLSearchParams()).usage).toEqual(emptyUsage());
   });
 

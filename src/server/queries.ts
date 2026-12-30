@@ -1,7 +1,7 @@
 import type { Database, SQLQueryBindings } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join, relative, sep } from "node:path";
-import type { Catalog, ContentBlock, DirectoryUsage, EventPage, EventTimeline, FindMatches, ModelUsage, RecordedCost, RecordedCostTotal, ReplayEvent, Session, SessionFamily, SessionFamilyMember, SessionPage, SessionSummary, SummaryRecord, TimelineBucket, UsageSummary, WorkspaceGroup } from "../shared/types";
+import type { Catalog, ContentBlock, DirectoryUsage, EventPage, EventTimeline, FindMatches, ModelUsage, RecordedCost, RecordedCostTotal, RemovedRecording, ReplayEvent, Session, SessionFamily, SessionFamilyMember, SessionPage, SessionSummary, SummaryRecord, TimelineBucket, UsageSummary, WorkspaceGroup } from "../shared/types";
 import { stripAnsi } from "../shared/ansi";
 import { resultDecision } from "../shared/decisions";
 import { newestVersions } from "../shared/records";
@@ -27,6 +27,7 @@ export interface SourceRow {
   edits: number; agent: number; size: number; mtime: number; cursor: number; fingerprint: string;
   warnings: number; named: number; identity: string; tailprint: string; turns: number; active_ms: number;
   version: string; unrecognized: number; api_errors: number; decisions: number;
+  missing_since: string; degraded: number;
   group_id?: string; group_name?: string; bookmarked?: number;
   recorded_cost?: number | null; recorded_started?: string | null; recorded_unknown?: number | null; recorded_models?: string | null;
   recorded_api_ms?: number | null; recorded_tool_ms?: number | null;
@@ -144,13 +145,14 @@ function launchLabel(row: LaunchRow): string {
 /**
  * What the read side needs from the index `Recorder` maintains: the connection, the recording root that each session's
  * source is shown relative to, the status the catalog reports, and `emit()`, which tells live clients that a bookmark
- * or workspace group changed.
+ * or workspace group changed or that a kept recording was removed.
  */
 export interface RecordingIndex {
   readonly db: Database;
   readonly dataDir: string;
   readonly indexedAt: string;
   readonly scanWarnings: number;
+  readonly keptConflicts: readonly string[];
   emit(ids?: string[]): void;
 }
 
@@ -201,7 +203,7 @@ export class RecordingQueries {
       usage: this.db.query<UsageSummary, [string]>(`SELECT ${usageColumns} FROM usage_records WHERE session_id=?`).get(row.id)!,
       recordedCost: recordedCostOf(row),
       activeTime: row.turns > 0 ? { durationMs: row.active_ms, turns: row.turns } : null,
-      version: row.version, unrecognizedCount: row.unrecognized,
+      version: row.version, unrecognizedCount: row.unrecognized, degradedCount: row.degraded, missingSince: row.missing_since,
     };
   }
 
@@ -210,15 +212,53 @@ export class RecordingQueries {
     return row ? this.session(row) : null;
   }
 
-  subagents(id: string): Session[] {
+  private subagentRows(id: string): SourceRow[] {
     const parent = this.db.query<SourceRow, [string]>(`SELECT ${columns} ${joins} WHERE s.id=? AND s.agent=0`).get(id);
     if (!parent) return [];
     const prefix = join(dirname(parent.source), basename(parent.source, ".jsonl"), "subagents") + sep;
     return this.db.query<SourceRow, [string, string, string]>(`SELECT ${columns} ${joins}
       WHERE s.agent=1 AND (substr(s.source,1,length(?))=? OR s.session_id=?) ORDER BY s.started,s.id`)
       .all(prefix, prefix, parent.session_id)
-      .filter(row => row.source.startsWith(prefix) || dirname(row.source) === dirname(parent.source))
-      .map(row => this.session(row));
+      .filter(row => row.source.startsWith(prefix) || dirname(row.source) === dirname(parent.source));
+  }
+
+  subagents(id: string): Session[] {
+    return this.subagentRows(id).map(row => this.session(row));
+  }
+
+  /**
+   * Removes a kept recording, one whose file is no longer on disk, from the index for good: its records, their
+   * searchable text, its usage, and its bookmark, and with a main session its subagent recordings that are kept too.
+   * A recording whose file is on disk is refused, as are a session's subagent recordings in that state, which are left
+   * and counted, because the next scan would index the file again.
+   */
+  remove(id: string): RemovedRecording {
+    const row = this.db.query<SourceRow, [string]>("SELECT * FROM sessions WHERE id=?").get(id);
+    if (!row) throw new Error("Session not found");
+    if (!row.missing_since) throw new Error("This recording's file is on disk, so Blackbox would index it again.");
+    const agents = this.subagentRows(id);
+    const removed = [id, ...agents.filter(agent => agent.missing_since).map(agent => agent.id)];
+    // A recording may be removed for what it holds. The connection's `secure_delete` pragma overwrites its rows and
+    // the pages they free, the full-text index is told to do the same for its terms, and the write-ahead log, which
+    // still holds the pages as they were, is folded into the database file and emptied. The full-text option needs
+    // SQLite 3.42, and on macOS Bun uses the system's library, which can be older: there the recording is removed
+    // all the same, and its terms leave the full-text index as later writes merge its segments.
+    const erase = (on: number) => { try { this.db.query("INSERT INTO event_fts(event_fts, rank) VALUES('secure-delete', ?)").run(on); return true; } catch { return false; } };
+    const erasing = erase(1);
+    try {
+      this.db.transaction(() => {
+        for (const session of removed) {
+          this.db.query("DELETE FROM bookmarks WHERE session_id=?").run(session);
+          this.db.query("DELETE FROM sessions WHERE id=?").run(session);
+        }
+      })();
+    } finally { if (erasing) erase(0); }
+    // With another connection reading the index the log cannot be emptied now; the next checkpoint or a clean close
+    // does it, so a busy result is not an error.
+    this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    this.forget(removed);
+    this.index.emit(removed);
+    return { removed, remaining: agents.length + 1 - removed.length };
   }
 
   family(id: string): SessionFamily {
@@ -836,8 +876,10 @@ export class RecordingQueries {
         facetsLimited: models.limited || tools.limited || efforts.length > facetLimit || versions.limited,
       };
     }
-    const totals = this.db.query<{ sessions: number; messages: number; tools: number; errors: number; warnings: number; unrecognizedRecords: number }, []>(
-      "SELECT count(*) AS sessions,coalesce(sum(messages),0) AS messages,coalesce(sum(tools),0) AS tools,coalesce(sum(errors),0) AS errors,coalesce(sum(warnings),0) AS warnings,coalesce(sum(unrecognized),0) AS unrecognizedRecords FROM sessions").get()!;
+    const totals = this.db.query<{ sessions: number; messages: number; tools: number; errors: number; malformedLines: number; malformedRecordings: number; unrecognizedRecords: number; degradedRecords: number; degradedRecordings: number; keptRecordings: number }, []>(
+      `SELECT count(*) AS sessions,coalesce(sum(messages),0) AS messages,coalesce(sum(tools),0) AS tools,coalesce(sum(errors),0) AS errors,coalesce(sum(warnings),0) AS malformedLines,coalesce(sum(unrecognized),0) AS unrecognizedRecords,
+        coalesce(sum(degraded),0) AS degradedRecords,coalesce(sum(missing_since!=''),0) AS keptRecordings,
+        coalesce(sum(warnings>0),0) AS malformedRecordings,coalesce(sum(degraded>0),0) AS degradedRecordings FROM sessions`).get()!;
     const sources = this.db.query<{ cwd: string; count: number; mainCount: number }, []>("SELECT cwd,count(*) AS count,sum(CASE WHEN agent=0 THEN 1 ELSE 0 END) AS mainCount FROM sessions GROUP BY cwd ORDER BY count(*) DESC").all();
     const groups = this.groups();
     if (!this.workspaceUsage) {
@@ -856,7 +898,9 @@ export class RecordingQueries {
       workspaces.push({ id: source.cwd || "unknown", name: pathName(source.cwd), paths: [source.cwd], count: source.count, mainCount: source.mainCount, grouped: false, usage: usageByWorkspace.get(source.cwd) || emptyUsage() });
     }
     return {
-      ...totals, warnings: totals.warnings + this.index.scanWarnings, groups, workspaces: workspaces.sort((left, right) => right.count - left.count),
+      ...totals, unreadableSources: this.index.scanWarnings, keptConflicts: [...this.index.keptConflicts],
+      warnings: totals.malformedLines + totals.degradedRecords + this.index.scanWarnings + this.index.keptConflicts.length,
+      groups, workspaces: workspaces.sort((left, right) => right.count - left.count),
       mainSessions: sources.reduce((sum, row) => sum + row.mainCount, 0),
       mainBookmarked: this.db.query<{ count: number }, []>("SELECT count(*) AS count FROM bookmarks b JOIN sessions s ON b.session_id=s.id WHERE s.agent=0").get()!.count,
       bookmarked: this.db.query<{ count: number }, []>("SELECT count(*) AS count FROM bookmarks b JOIN sessions s ON b.session_id=s.id").get()!.count,

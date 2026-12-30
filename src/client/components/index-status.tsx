@@ -1,10 +1,10 @@
 import { Show, createSignal, onSettled } from "solid-js";
 import type { Catalog, IndexProgress } from "../../shared/types";
 import { tokenCount } from "../lib/format";
+import { indexNote } from "../lib/notices";
 import { createProlonged } from "../lib/prolonged";
 import { Icon } from "./icon";
 
-const shownKinds = 5;
 const formatStorageKey = "blackbox:index-count";
 type CountFormat = "count" | "percent";
 
@@ -66,15 +66,10 @@ export function IndexStatus(props: { catalog: Catalog | null; progress: IndexPro
     return () => observer.disconnect();
   });
   const idle = () => !!props.progress && !visible() && !failed();
-  // Records whose type or subtype this build does not know are flagged by a glyph after the idle count, which keeps the
-  // count on the label's line and the footer at its height; the count and explanation are its tooltip and hidden text.
-  // Nothing shows while there are none, and the tooltip names a few kinds and counts the rest.
-  const unrecognized = () => props.catalog?.unrecognizedRecords ?? 0;
-  const kinds = () => props.catalog?.unrecognizedKinds ?? [];
-  const unrecognizedDetail = () => [`${tokenCount(unrecognized())} unrecognized ${unrecognized() === 1 ? "record" : "records"}.`,
-    "Records of kinds this build does not recognize. A different Claude Code version may have changed its recording format.",
-    "These records still appear under All events, where Raw event shows each one in full.",
-    kinds().length ? `Kinds: ${kinds().slice(0, shownKinds).join(", ")}${kinds().length > shownKinds ? `, and ${kinds().length - shownKinds} more` : ""}.` : ""].filter(Boolean).join(" ");
+  // Recordings kept after their file was deleted, and records of kinds newer than this build, are all indexed, so an
+  // information glyph after the idle count carries them instead of a warning. It keeps the count on the label's line
+  // and the footer at its height; the explanation is its tooltip and hidden text, and nothing shows while there is none.
+  const note = () => props.catalog ? indexNote(props.catalog) : "";
   const progressbar = () => visible() && !failed();
   return <div class={['index-status', { 'index-failed': failed(), 'index-idle': idle() }]}>
     <div class="index-progress" ref={line}
@@ -89,7 +84,7 @@ export function IndexStatus(props: { catalog: Catalog | null; progress: IndexPro
           <button type="button" class="index-count-value index-count-toggle" title={percentShown() ? "Show as count" : "Show as percentage"}
             aria-label={`${count()}. Show as ${percentShown() ? "count" : "percentage"}`} onClick={toggle}>{count()}</button>
         </Show>
-        <Show when={idle() && unrecognized() > 0}><span class="index-unrecognized" title={unrecognizedDetail()}><Icon name="alert" size={13} /><span class="visually-hidden">{unrecognizedDetail()}</span></span></Show>
+        <Show when={idle() && note()}><span class="index-note" title={note()}><Icon name="info" size={13} /><span class="visually-hidden">{note()}</span></span></Show>
         <span class={['loading-dot index-refresh', { active: progressbar() }]} aria-hidden="true" />
       </span>
       <span class="index-measure" aria-hidden="true"><span class="index-measure-line" ref={measure}><Show when={determinate()}><span>{label()}</span><span>{fraction()}</span><span class="index-measure-dot" /></Show></span></span>

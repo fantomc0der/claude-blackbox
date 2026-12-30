@@ -1,5 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { appendFile, mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Recorder } from "../src/server/recorder";
@@ -176,7 +176,7 @@ test("version 5 indexes reclassify reasoning the API did not return", async () =
   const after = await setup.open();
   expect(after.queries.events(session.id, new URLSearchParams("kind=conversation")).items.map(event => event.sequence)).toEqual([0]);
   expect(after.queries.events(session.id, new URLSearchParams("kind=thinking")).total).toBe(0);
-  expect(after.db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version).toBe(19);
+  expect(after.db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version).toBe(20);
 });
 
 test("version 6 indexes clean terminal styling out of stored titles without rescanning recordings", async () => {
@@ -268,7 +268,7 @@ test("version 7 indexes re-index every recording and land on the current version
   const cwds = (id: string) => after.db.query<{ cwd: string }, [string]>("SELECT DISTINCT cwd FROM events WHERE session_id=?").all(id).map(row => row.cwd);
   expect(version()).toBe(7);
   await after.scan();
-  expect(version()).toBe(19);
+  expect(version()).toBe(20);
   // Every recording is re-read, whatever it holds, so a stale row an earlier build's predicate might have missed is gone too.
   expect(cwds(copied.id)).not.toContain("/synthetic/stale");
   expect(cwds(plain.id)).toEqual(["/synthetic/project"]);
@@ -376,7 +376,7 @@ test("version 18 indexes re-index only the recordings whose API request message 
   const cwds = (id: string) => after.db.query<{ cwd: string }, [string]>("SELECT DISTINCT cwd FROM events WHERE session_id=?").all(id).map(row => row.cwd);
   expect(version()).toBe(18);
   await after.scan();
-  expect(version()).toBe(19);
+  expect(version()).toBe(20);
   expect(cwds(sessions["Repeat the Fernhollow prompt"])).not.toContain("/synthetic/stale");
   expect([cwds(sessions["Answer once"]), cwds(sessions["Plain prompt"])]).toEqual([["/synthetic/stale"], ["/synthetic/stale"]]);
   expect(after.queries.matches(sessions["Repeat the Fernhollow prompt"], new URLSearchParams("kind=all&find=Fernhollow")).items.map(item => item.sequence)).toEqual([0]);
@@ -491,7 +491,7 @@ test("version 17 indexes re-index only the recordings that hold Claude Code's in
   expect(version()).toBe(17);
   expect([after.queries.getSession(interrupted.id)?.messageCount, categories(interrupted.id), prompts(interrupted.id)]).toEqual([3, ["message", "message", "message"], [0, 1, 2]]);
   await after.scan();
-  expect(version()).toBe(19);
+  expect(version()).toBe(20);
   expect([after.queries.getSession(interrupted.id)?.messageCount, categories(interrupted.id), prompts(interrupted.id)]).toEqual([2, ["message", "synthetic", "message"], [0, 2]]);
   expect(after.queries.getSession(interrupted.id)?.bookmarked).toBe(true);
   expect(cwds(interrupted.id)).toEqual(["/synthetic/project"]);
@@ -543,7 +543,7 @@ test("version 16 indexes count API errors and decisions in place and re-index on
   expect(version()).toBe(16);
   expect(after.queries.getSession(sessions["Deploy the release"])?.errorCount).toBe(1);
   await after.scan();
-  expect(version()).toBe(19);
+  expect(version()).toBe(20);
   for (const title of ["Deploy the release", "Run the batch", "Retry the request"]) expect(cwds(sessions[title])).toEqual(["/synthetic/project"]);
   expect(after.queries.getSession(sessions["Retry the request"])?.errorCount).toBe(0);
   // A decision an earlier build recognized keeps its flag and takes its new label from the stored record, unread.
@@ -609,7 +609,7 @@ test("version 16 indexes retitle recordings by Claude Code's title precedence wi
   expect(version()).toBe(16);
   expect(titles().agent).toBe("Release");
   await after.scan();
-  expect(version()).toBe(19);
+  expect(version()).toBe(20);
   expect(titles()).toEqual({ summarized: "Earlier work on the Larkspur parser", agent: "Release reviewer", renamed: "Custom", legacy: "Custom on a prompt", teammate: "Harbor teammate", plain: "Plain prompt" });
   expect(named()).toEqual({ summarized: 1, agent: 4, renamed: 3, legacy: 3, teammate: 4, plain: 0 });
   for (const id of Object.values(ids)) expect(cwds(id)).toEqual(["/synthetic/stale"]);
@@ -804,7 +804,7 @@ test("indexes below version 15 re-index every recording, whatever the replaced s
     expect(after.queries.getSession(sessions["Price the work"])).toMatchObject({ activeTime: from < 14 ? null : { durationMs: 90_000, turns: 1 },
       recordedCost: from < 13 ? null : { costUSD: 1.27, apiDurationMs: from < 14 ? null : 45_000, toolDurationMs: from < 14 ? null : 5_000 } });
     await after.scan();
-    expect(version()).toBe(19);
+    expect(version()).toBe(20);
     for (const id of Object.values(sessions)) expect(cwds(id)).not.toContain("/synthetic/stale");
     expect(after.queries.getSession(sessions["Price the work"])).toMatchObject({ bookmarked: true, activeTime: { durationMs: 90_000, turns: 1 },
       recordedCost: { costUSD: 1.27, apiDurationMs: 45_000, toolDurationMs: 5_000, models: { "claude-opus-5": { outputTokens: 300, costUSD: 1.27 } } } });
@@ -832,7 +832,7 @@ test("version 15 indexes fill the Claude Code version and unrecognized records i
   expect(version()).toBe(15);
   expect(after.queries.getSession(ids.formats)).toMatchObject({ version: "", unrecognizedCount: 0 });
   await after.scan();
-  expect(version()).toBe(19);
+  expect(version()).toBe(20);
   expect(after.queries.getSession(ids.formats)).toMatchObject({ bookmarked: true, version: "2.1.302", unrecognizedCount: 4 });
   expect(after.queries.getSession(ids.plain)).toMatchObject({ version: "2.1.278", unrecognizedCount: 0 });
   const catalog = await after.queries.catalog();
@@ -844,6 +844,52 @@ test("version 15 indexes fill the Claude Code version and unrecognized records i
   expect(cwds(ids.formats)).toEqual(["/synthetic/stale"]);
   expect(cwds(ids.plain)).toEqual(["/synthetic/stale"]);
   expect(cwds(ids.summarized).sort()).toEqual(["", "/synthetic/project"]);
+});
+
+test("version 19 indexes take the record types version 20 recognizes off the unrecognized count without rescanning", async () => {
+  const setup = await fixture();
+  const newer = [
+    record("Newer prompt", { version: "2.1.349" }), sessionState("session-owner", { via: "login" }), sessionState("session-owner", { via: "login" }),
+    sessionState("data-flow-records", { v: 1, records: [] }), sessionState("api-request-route", { provider: "anthropic" }), sessionState("tools-used", { tools: ["Bash"] }),
+    sessionState("call-started", { timestamp: "2026-09-20T12:00:01Z", name: "Bash", toolUseId: "probe", input: { command: "bun test" } }),
+    sessionState("derived-from", { v: 1, sessions: [] }), sessionState("data-flow-incomplete", { v: 1, codes: [] }), sessionState("future-record"),
+  ];
+  await setup.write("newer", newer);
+  const swept = await setup.write("swept", [record("Swept prompt"), sessionState("session-owner", { via: "login" })]);
+  await setup.write("plain", [record("Plain prompt")]);
+  const before = await setup.open();
+  const ids = Object.fromEntries(before.queries.list(new URLSearchParams()).items.map(session => [session.source.replace(/\.jsonl$/, "").split(/[\\/]/).at(-1), session.id]));
+  // This build files the seven types as bookkeeping or state, each a note without blocks, and counts only the eighth.
+  expect(before.queries.getSession(ids.newer)).toMatchObject({ unrecognizedCount: 1, eventCount: 10, messageCount: 1 });
+  expect(before.queries.events(ids.newer, new URLSearchParams("kind=all")).items.map(event => [event.category, event.blocks.length])).toEqual(newer.map((_, index) => [index ? "system" : "message", index ? 0 : 1]));
+  expect(before.queries.list(new URLSearchParams("q=bun test")).items.map(item => item.id)).toEqual([ids.newer]);
+  // A version 19 build knew none of them, so it counted each record and listed each kind.
+  const facet = before.db.query("INSERT INTO session_facets(session_id,kind,value) VALUES (?,'unrecognized',?)");
+  for (const type of new Set(newer.slice(1, -1).map(entry => entry.type))) facet.run(ids.newer, `type:${type}`);
+  facet.run(ids.swept, "type:session-owner");
+  before.db.query("UPDATE sessions SET unrecognized=9 WHERE id=?").run(ids.newer);
+  before.db.query("UPDATE sessions SET unrecognized=1 WHERE id=?").run(ids.swept);
+  // One recording was marked for re-reading and then deleted by Claude Code before this build first ran.
+  before.db.query("UPDATE sessions SET mtime=0, identity='' WHERE id=?").run(ids.swept);
+  before.db.exec("UPDATE events SET cwd='/synthetic/stale'; PRAGMA user_version=19");
+  await before.close();
+  await rm(swept);
+  const after = await setup.open({ scan: false });
+  const version = () => after.db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version;
+  const cwds = (id: string) => after.db.query<{ cwd: string }, [string]>("SELECT DISTINCT cwd FROM events WHERE session_id=?").all(id).map(row => row.cwd);
+  const counted = async () => { const catalog = await after.queries.catalog(); return [catalog.unrecognizedRecords, catalog.unrecognizedKinds, ...["newer", "swept", "plain"].map(name => after.queries.getSession(ids[name])!.unrecognizedCount)]; };
+  expect([version(), (await counted())[0]]).toEqual([19, 10]);
+  await after.scan();
+  expect(version()).toBe(20);
+  expect(await counted()).toEqual([1, ["type:future-record"], 1, 0, 0]);
+  // Nothing was read again: the stored records are the ones the earlier build wrote, the kept recording's included.
+  expect(["newer", "swept", "plain"].map(name => cwds(ids[name]))).toEqual([["/synthetic/stale"], ["/synthetic/stale"], ["/synthetic/stale"]]);
+  expect(after.queries.getSession(ids.swept)).toMatchObject({ eventCount: 2, title: "Swept prompt", missingSince: expect.stringMatching(/^\d{4}-/) });
+  expect(after.queries.events(ids.newer, new URLSearchParams("kind=all")).total).toBe(10);
+  // The step guards itself, so running it again takes nothing more off.
+  after.db.exec("PRAGMA user_version=19");
+  await after.scan();
+  expect([version(), ...await counted()]).toEqual([20, 1, ["type:future-record"], 1, 0, 0]);
 });
 
 // `JSON.parse` reads a record nested more than 1000 levels deep, and the scan stores it, but SQLite's JSON functions
@@ -864,7 +910,7 @@ test("version 15 and 16 indexes re-read a recording holding a record SQLite's JS
     const after = await setup.open({ scan: false });
     const cwds = (id: string) => after.db.query<{ cwd: string }, [string]>("SELECT DISTINCT cwd FROM events WHERE session_id=?").all(id).map(row => row.cwd);
     await after.scan();
-    expect(after.db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version).toBe(19);
+    expect(after.db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version).toBe(20);
     expect([cwds(ids.deep), cwds(ids.plain)]).toEqual([["/synthetic/project"], ["/synthetic/stale"]]);
     expect(after.queries.getSession(ids.deep)).toMatchObject({ version: "2.1.302", errorCount: 1, apiErrorCount: 1 });
     expect(after.queries.getSession(ids.plain)).toMatchObject({ version: "2.1.278", errorCount: 0 });

@@ -10,21 +10,29 @@ export type RecordFiling = "transcript" | "bookkeeping" | "state";
 // is read as transcript. A `summary` record is last-wins per `leafUuid`. Bookkeeping and state records carry no message,
 // most carry no timestamp, and two repeat a prompt a user record already holds (`last-prompt.lastPrompt`, written after
 // every turn, and `queue-operation.content`).
+// Claude Code 2.1.325 to 2.1.353 write seven more types, filed here by what their records hold, because the filing table
+// of those builds was not read: `data-flow-records`, `data-flow-incomplete`, `call-started` (one per tool call, repeating
+// its input), and `derived-from` accumulate, while `session-owner`, `api-request-route`, and `tools-used` are rewritten
+// with the current value. None carries a message, `content`, or `summary`, so the filing only names the note.
 const filings: ReadonlyArray<readonly [RecordFiling, readonly string[]]> = [
   ["transcript", ["user", "assistant", "system", "attachment", "progress"]],
   ["bookkeeping", [
     "file-history-snapshot", "file-history-delta", "last-prompt", "continued-in", "api-request-shape", "api-request-blob",
     "api-request", "content-replacement", "fork-context-ref", "frame-link", "artifact-comment-monitor", "memory-mode",
+    "data-flow-records", "data-flow-incomplete", "call-started", "derived-from",
   ]],
   ["state", [
     "summary", "custom-title", "ended-by-model", "ai-title", "tag", "relocated", "agent-name", "agent-color",
     "agent-setting", "pr-link", "artifact-autoreact-ledger", "bridge-session", "history-suppression", "attribution-snapshot",
     "mode", "permission-mode", "isolation-latch", "dev-mods", "atis-latch", "worktree-state", "cost-state",
-    "queue-operation", "observer-ref",
+    "queue-operation", "observer-ref", "session-owner", "api-request-route", "tools-used",
   ]],
 ];
 
-/** The filing of every record type Claude Code 2.1.302 writes, keyed by type. This build does not recognize any other. */
+/**
+ * The filing of every record type this build recognizes, keyed by type: those Claude Code 2.1.302 writes and the seven
+ * added above. A record of any other type is still indexed and shown, as a plain record.
+ */
 export const recordPolicy: ReadonlyMap<string, RecordFiling> = new Map(filings.flatMap(([filing, types]) => types.map(type => [type, filing] as const)));
 
 // An API request and the message copies stored just before it are bookkeeping, but the replay folds the copies into the
@@ -138,6 +146,15 @@ export function newestVersions(versions: readonly string[], limit: number): { va
 // Claude Code's own schema bounds every recorded duration and count as a finite non-negative number no greater than
 // this, and its own loader rewrites a `durationMs` outside those bounds as 0.
 const durationLimit = 1_000_000_000_000_000;
+
+/**
+ * A recorded time, written as an ISO string or as epoch milliseconds, as an ISO string. "" for a value that is neither
+ * or that no date holds, such as a count of nanoseconds.
+ */
+export function recordedTime(value: unknown): string {
+  const date = new Date(typeof value === "number" ? value : typeof value === "string" ? Date.parse(value) : Number.NaN);
+  return Number.isNaN(date.getTime()) ? "" : date.toISOString();
+}
 
 /** A recorded millisecond duration within Claude Code's own bounds, or null for anything else. */
 export function recordedDuration(value: unknown): number | null {

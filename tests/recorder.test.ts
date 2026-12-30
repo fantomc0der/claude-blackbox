@@ -527,8 +527,9 @@ describe("recording index", () => {
     expect(recorder.queries.getSession(session.id)).toMatchObject({ bookmarked: true, eventCount: 5, source: join("projects", "test-project", "session-a.jsonl") });
     expect(kept()).toBe(2);
     expect(recorder.queries.subagents(session.id).map(item => item.id)).toEqual([agent.id]);
-    // A walk that could not read every directory deletes nothing, but still follows a move once the old path is
-    // confirmed gone, so a locked folder elsewhere does not split a worktree session in two.
+    // A walk that could not read every directory still follows a move once the old path is confirmed gone, so a
+    // locked folder elsewhere does not split a worktree session in two, and still keeps a recording whose file is
+    // confirmed gone, since that is read from the file's own path and not from the walk.
     await writeFile(join(fixtureData.project, "session-b.jsonl"), fixtureData.record("Another session", { sessionId: "session-b" }) + "\n");
     await mkdir(join(fixtureData.data, "projects", "test-locked"));
     await recorder.scan();
@@ -544,8 +545,12 @@ describe("recording index", () => {
     expect(rows()).toBe(3);
     expect(recorder.queries.getSession(session.id)).toMatchObject({ bookmarked: true, eventCount: 5, source: join("projects", "test-project--claude-worktrees-feature", "session-a.jsonl") });
     expect(kept()).toBe(2);
+    const other = () => recorder.queries.list(new URLSearchParams({ q: "Another" })).items[0];
+    expect(other().missingSince).not.toBe("");
+    expect(recorder.queries.getSession(session.id)?.missingSince).toBe("");
     await recorder.scan();
-    expect(rows()).toBe(2);
+    expect(rows()).toBe(3);
+    expect(other()).toMatchObject({ title: "Another session", eventCount: 1 });
   });
 
   test("gives a moved recording the row whose prefix it still matches when two deleted copies shared its path", async () => {
@@ -562,8 +567,12 @@ describe("recording index", () => {
     await rename(join(second, "session-a.jsonl"), join(third, "session-a.jsonl"));
     await rm(fixtureData.file);
     await recorder.scan();
-    expect(recorder.queries.list(new URLSearchParams()).items.map(item => item.id)).toEqual([clone.id]);
-    expect(recorder.queries.getSession(clone.id)).toMatchObject({ bookmarked: true, title: expect.stringContaining("Clone session") });
+    const main = recorder.queries.list(new URLSearchParams({ q: "Main" })).items[0];
+    expect(recorder.queries.list(new URLSearchParams()).total).toBe(2);
+    expect(recorder.queries.getSession(clone.id)).toMatchObject({ bookmarked: true, title: expect.stringContaining("Clone session"), missingSince: "", source: join("projects", "test-moved", "session-a.jsonl") });
+    // The copy that was deleted, not moved, is kept at its own path.
+    expect(main).toMatchObject({ title: expect.stringContaining("Main session"), source: join("projects", "test-project", "session-a.jsonl") });
+    expect(main.missingSince).not.toBe("");
   });
 
   test("indexes a file afresh when the deleted copies that shared its path match none of its content", async () => {
@@ -582,11 +591,13 @@ describe("recording index", () => {
     await rm(fixtureData.file);
     await rm(join(second, "session-a.jsonl"));
     await recorder.scan();
-    const [session, ...rest] = recorder.queries.list(new URLSearchParams()).items;
-    expect(rest).toHaveLength(0);
-    expect(copies).not.toContain(session.id);
-    expect(session).toMatchObject({ bookmarked: false, title: expect.stringContaining("Unrelated session") });
-    expect((await recorder.queries.catalog()).bookmarked).toBe(0);
+    const items = recorder.queries.list(new URLSearchParams()).items;
+    const session = items.find(item => !copies.includes(item.id))!;
+    expect(items).toHaveLength(3);
+    expect(session).toMatchObject({ bookmarked: false, missingSince: "", title: expect.stringContaining("Unrelated session") });
+    // Neither deleted copy is the new file, so both are kept as they were, bookmarks included.
+    for (const id of copies) expect(recorder.queries.getSession(id)).toMatchObject({ bookmarked: true, eventCount: 1, missingSince: expect.stringMatching(/^\d{4}-/) });
+    expect((await recorder.queries.catalog())).toMatchObject({ bookmarked: 2, keptRecordings: 2 });
   });
 
   test("groups cloned folders reversibly, retaining cwd and distinct identical session IDs", async () => {
