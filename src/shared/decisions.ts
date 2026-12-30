@@ -49,7 +49,7 @@ function leadingText(content: ContentBlock["content"]): string {
   if (!Array.isArray(content)) return "";
   for (const entry of content) {
     if (typeof entry === "string") return entry;
-    if (entry.type === "text" && typeof entry.text === "string") return entry.text;
+    if (entry && typeof entry === "object" && entry.type === "text" && typeof entry.text === "string") return entry.text;
   }
   return "";
 }
