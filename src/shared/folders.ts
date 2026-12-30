@@ -19,9 +19,9 @@ export function folderKey(path: string): string {
 
 /**
  * The worktree `path` is inside, as the repository it belongs to, in the spelling `path` carries, and the worktree's
- * name, or null when `path` is not inside a worktree. Claude Code keeps the worktrees it creates inside the repository, at `<repository>/.claude/worktrees/<name>`,
- * so a path that holds those segments in a row, with a name after them, names a worktree or a folder inside one, and
- * everything before `.claude` is its repository. The first match counts, so a worktree nested in another belongs to
+ * name, or null when `path` is not inside a worktree. Claude Code keeps the worktrees it creates inside the
+ * repository, at `<repository>/.claude/worktrees/<name>`, so a path that holds those segments in a row, with a name
+ * after them, names a worktree or a folder inside one, and everything before `.claude` is its repository. The first match counts, so a worktree nested in another belongs to
  * the outermost repository. The segment names fold case in a Windows-shaped path, as `folderKey()` folds it, and
  * nowhere else. A worktree kept anywhere else cannot be told from an unrelated folder and is not one here.
  */
