@@ -1,4 +1,5 @@
 # Claude
+.claude/worktrees/
 .omc/
 .temp/
 
