@@ -5,6 +5,7 @@ import type { Catalog, ContentBlock, DirectoryUsage, EventPage, EventTimeline, F
 import { stripAnsi } from "../shared/ansi";
 import { resultDecision } from "../shared/decisions";
 import { newestVersions } from "../shared/records";
+import { folderKey, sameFolder } from "../shared/folders";
 import { displaySnippet, normalize, object, pathName, requestMessageType, string } from "./normalize";
 import { dateBound, ftsPhrase, numericBound, pageNumber, parseSearch } from "./search";
 import { addUsage, emptyUsage, normalizeModel, usageColumns } from "./usage";
@@ -19,16 +20,17 @@ const timelineGranularities = [[16, 60_000], [15, 600_000], [13, 3_600_000], [10
 type TimelineRow = { at: string | null; count: number; first: number; last: number; errors: number };
 /**
  * A `sessions` row as `Recorder` reads it back (`SELECT * FROM sessions`), and as the queries here select it through
- * `columns` and `joins`, which add the recording's workspace group, bookmark, and `session_costs` row.
+ * `columns` and `joins`, which add the recording's workspace group, the spelling its folder is shown with, its
+ * bookmark, and its `session_costs` row.
  */
 export interface SourceRow {
-  id: string; session_id: string; source: string; cwd: string; title: string; branch: string; model: string;
+  id: string; session_id: string; source: string; cwd: string; folder: string; title: string; branch: string; model: string;
   started: string; updated: string; events: number; messages: number; tools: number; errors: number;
   edits: number; agent: number; size: number; mtime: number; cursor: number; fingerprint: string;
   warnings: number; named: number; identity: string; tailprint: string; turns: number; active_ms: number;
   version: string; unrecognized: number; api_errors: number; decisions: number;
   missing_since: string; degraded: number;
-  group_id?: string; group_name?: string; bookmarked?: number;
+  group_id?: string; group_name?: string; folder_path?: string | null; bookmarked?: number;
   recorded_cost?: number | null; recorded_started?: string | null; recorded_unknown?: number | null; recorded_models?: string | null;
   recorded_api_ms?: number | null; recorded_tool_ms?: number | null;
 }
@@ -52,10 +54,20 @@ interface LaunchEvidence {
   label: string;
 }
 
-const joins = `FROM sessions s LEFT JOIN group_paths gp ON gp.path = s.cwd
+// A recording's workspace is the group that holds its folder, or else the folder itself, and these two fragments are
+// the one place that says so: every query that needs a recording's group or workspace builds on them.
+// `sessions.folder` and `group_paths.path` both hold `folderKey()` of a working directory, so the join compares keys
+// and never the spellings Claude Code recorded.
+const groupJoin = "LEFT JOIN group_paths gp ON gp.path = s.folder";
+const workspaceId = "coalesce(gp.group_id, s.folder)";
+// The one spelling a folder is shown with wherever it is listed: the working directory of its most recently updated
+// recording, and among recordings updated at the same time the one with the lowest id. NULL when no recording names
+// the folder, which only a group's folder can be. `sessions_folder` answers it without a sort.
+const shownPath = (folder: string) => `(SELECT latest.cwd FROM sessions latest WHERE latest.folder = ${folder} ORDER BY latest.updated DESC, latest.id LIMIT 1)`;
+const joins = `FROM sessions s ${groupJoin}
   LEFT JOIN groups g ON g.id = gp.group_id LEFT JOIN bookmarks b ON b.session_id = s.id
   LEFT JOIN session_costs sc ON sc.session_id = s.id`;
-const columns = `s.*, g.id AS group_id, g.name AS group_name, (b.session_id IS NOT NULL) AS bookmarked,
+const columns = `s.*, g.id AS group_id, g.name AS group_name, ${shownPath("s.folder")} AS folder_path, (b.session_id IS NOT NULL) AS bookmarked,
   sc.cost AS recorded_cost, sc.started AS recorded_started, sc.unknown_models AS recorded_unknown, sc.model_usage AS recorded_models,
   sc.api_ms AS recorded_api_ms, sc.tool_ms AS recorded_tool_ms`;
 const snippetLimit = 262_144;
@@ -193,7 +205,7 @@ export class RecordingQueries {
   private session(row: SourceRow): Session {
     return {
       id: row.id, sessionId: row.session_id, title: row.title, cwd: row.cwd,
-      workspace: row.group_name || pathName(row.cwd), groupId: row.group_id || null,
+      workspace: row.group_name || pathName(row.folder_path ?? row.cwd), groupId: row.group_id || null,
       branch: row.branch, model: row.model, startedAt: row.started, updatedAt: row.updated,
       eventCount: row.events, messageCount: row.messages, toolCount: row.tools, errorCount: row.errors,
       apiErrorCount: row.api_errors, decisionCount: row.decisions,
@@ -417,13 +429,14 @@ export class RecordingQueries {
       conditions.push(`${term.exclude ? "NOT " : ""}(${match} OR instr(lower(s.title || ' ' || s.cwd || ' ' || s.branch || ' ' || s.model || ' ' || coalesce(g.name,'')), lower(?))>0)`);
       bindings.push(hasTokens ? ftsPhrase(term.value) : term.value, term.value);
     }
+    // Both parameters name a folder in any of its spellings: a URL written before the folder had a key, or with the
+    // spelling of another recording, selects the same recordings.
     const workspace = params.get("workspace");
     if (workspace) {
-      conditions.push("(g.id=? OR s.cwd=?)"); bindings.push(workspace, workspace === "unknown" ? "" : workspace);
+      conditions.push("(g.id=? OR s.folder=?)"); bindings.push(workspace, workspace === "unknown" ? "" : folderKey(workspace));
     }
-    for (const [key, column] of [["cwd", "s.cwd"], ["branch", "s.branch"]]) {
-      if (params.get(key)) { conditions.push(`${column}=?`); bindings.push(params.get(key)!); }
-    }
+    if (params.get("cwd")) { conditions.push("s.folder=?"); bindings.push(folderKey(params.get("cwd")!)); }
+    if (params.get("branch")) { conditions.push("s.branch=?"); bindings.push(params.get("branch")!); }
     const model = params.get("model");
     const effort = params.get("effort");
     const effortMissing = params.get("effortMissing") === "1";
@@ -526,28 +539,29 @@ export class RecordingQueries {
       return session;
     });
     // Folder rows are split by recording type so the share of hidden subagents comes out of the same deduplicated pass.
-    const usageRows = this.db.query<UsageSummary & { dimension: "directory" | "model"; cwd: string; agent: number; model: string; effort: string | null }, SQLQueryBindings[]>(`WITH ranked AS (
-      SELECT usage.*, s.cwd, s.agent, row_number() OVER (PARTITION BY request_key ORDER BY sidechain,
+    const usageRows = this.db.query<UsageSummary & { dimension: "directory" | "model"; folder: string; agent: number; model: string; effort: string | null }, SQLQueryBindings[]>(`WITH ranked AS (
+      SELECT usage.*, s.folder, s.agent, row_number() OVER (PARTITION BY request_key ORDER BY sidechain,
         input+output+cache_creation+cache_read DESC, recorded DESC, cost DESC, effort IS NULL, s.started, s.id) AS position
       FROM usage_records usage JOIN sessions s ON s.id=usage.session_id
-      LEFT JOIN group_paths gp ON gp.path=s.cwd LEFT JOIN groups g ON g.id=gp.group_id
+      ${groupJoin} LEFT JOIN groups g ON g.id=gp.group_id
       LEFT JOIN bookmarks b ON b.session_id=s.id ${sessionUsageJoin} ${usageWhere}
     ), selected AS (SELECT * FROM ranked WHERE position=1)
-      SELECT 'directory' AS dimension,cwd,agent,'' AS model,NULL AS effort,${usageColumns} FROM selected GROUP BY cwd,agent
-      UNION ALL SELECT 'model' AS dimension,'' AS cwd,0 AS agent,model,effort,${usageColumns} FROM selected GROUP BY model,effort`).all(...bindings);
-    const directoryCounts = this.db.query<{ cwd: string; sessions: number; withUsage: number }, SQLQueryBindings[]>(
-      `SELECT s.cwd, count(*) AS sessions, sum(EXISTS(SELECT 1 FROM usage_records WHERE session_id=s.id)) AS withUsage ${selectionJoins} ${usageWhere} GROUP BY s.cwd`).all(...bindings);
+      SELECT 'directory' AS dimension,folder,agent,'' AS model,NULL AS effort,${usageColumns} FROM selected GROUP BY folder,agent
+      UNION ALL SELECT 'model' AS dimension,'' AS folder,0 AS agent,model,effort,${usageColumns} FROM selected GROUP BY model,effort`).all(...bindings);
+    // One row per folder, whatever spellings its recordings carry, named by the spelling the catalog shows it with.
+    const directoryCounts = this.db.query<{ folder: string; cwd: string; sessions: number; withUsage: number }, SQLQueryBindings[]>(
+      `SELECT s.folder, ${shownPath("s.folder")} AS cwd, count(*) AS sessions, sum(EXISTS(SELECT 1 FROM usage_records WHERE session_id=s.id)) AS withUsage ${selectionJoins} ${usageWhere} GROUP BY s.folder`).all(...bindings);
     const byDirectory = new Map<string, UsageSummary>();
     const modelUsage: ModelUsage[] = [];
     const hiddenAgentUsage = emptyUsage();
-    for (const { dimension, cwd, agent, model, effort, ...usage } of usageRows) {
+    for (const { dimension, folder, agent, model, effort, ...usage } of usageRows) {
       if (dimension === "model") { modelUsage.push({ model, effort, usage }); continue; }
-      addUsage(byDirectory.get(cwd) ?? byDirectory.set(cwd, emptyUsage()).get(cwd)!, usage);
+      addUsage(byDirectory.get(folder) ?? byDirectory.set(folder, emptyUsage()).get(folder)!, usage);
       if (agent && hideAgents) addUsage(hiddenAgentUsage, usage);
     }
     modelUsage.sort((left, right) => right.usage.costUSD - left.usage.costUSD || right.usage.totalTokens - left.usage.totalTokens
       || left.model.localeCompare(right.model) || (left.effort || "").localeCompare(right.effort || ""));
-    const directories: DirectoryUsage[] = directoryCounts.map(directory => ({ ...directory, usage: byDirectory.get(directory.cwd) || emptyUsage() }))
+    const directories: DirectoryUsage[] = directoryCounts.map(({ folder, ...directory }) => ({ ...directory, usage: byDirectory.get(folder) || emptyUsage() }))
       .sort((left, right) => right.usage.costUSD - left.usage.costUSD || right.usage.totalTokens - left.usage.totalTokens || left.cwd.localeCompare(right.cwd));
     const usage = emptyUsage();
     for (const directory of directories) addUsage(usage, directory.usage);
@@ -576,8 +590,13 @@ export class RecordingQueries {
     // each labelled; only the failures count toward a recording's errors and the activity strip's error bars.
     if (params.get("errors") === "1") filter += " AND (e.error=1 OR e.decision=1)";
     if (params.get("q")) { filter += " AND instr(lower(e.text),lower(?))>0"; bindings.push(params.get("q")!.slice(0, 1000)); }
-    for (const field of ["model", "cwd"]) {
-      if (params.get(field)) { filter += ` AND e.${field}=?`; bindings.push(params.get(field)!); }
+    if (params.get("model")) { filter += " AND e.model=?"; bindings.push(params.get("model")!); }
+    const cwd = params.get("cwd");
+    if (cwd) {
+      // A record keeps the working directory it was written with, so the filter takes every spelling of the folder
+      // that this recording's records carry.
+      const spellings = [...new Set([cwd, ...this.facetValues("cwd", id).values.filter(value => sameFolder(value, cwd))])];
+      filter += ` AND e.cwd IN (${spellings.map(() => "?").join(",")})`; bindings.push(...spellings);
     }
     const tool = params.get("tool");
     if (tool && !isFacetValue(tool)) filter += " AND 0";
@@ -620,7 +639,10 @@ export class RecordingQueries {
     let facets = this.replayFacets.get(id);
     if (!facets) {
       const tools = this.facetValues("tool", id), models = this.facetValues("model", id), directories = this.facetValues("cwd", id);
-      facets = { tools: tools.values, models: models.values, directories: directories.values, limited: tools.limited || models.limited || directories.limited };
+      // A recording that two clients appended to can spell one folder two ways, which the filter offers once.
+      const spelled = new Map<string, string>();
+      for (const value of directories.values) if (!spelled.has(folderKey(value))) spelled.set(folderKey(value), value);
+      facets = { tools: tools.values, models: models.values, directories: [...spelled.values()], limited: tools.limited || models.limited || directories.limited };
       if (this.replayFacets.size >= 32) this.replayFacets.delete(this.replayFacets.keys().next().value!);
       this.replayFacets.set(id, facets);
     }
@@ -831,32 +853,41 @@ export class RecordingQueries {
     this.index.emit([id]);
   }
 
+  // Each group's folders as it lists them: by the spelling the folder is shown with, or once no recording names the
+  // folder, by the spelling the group took it with.
   groups(): WorkspaceGroup[] {
-    return this.db.query<{ id: string; name: string }, []>("SELECT id,name FROM groups ORDER BY name").all().map(group => ({
-      ...group, paths: this.db.query<{ path: string }, [string]>("SELECT path FROM group_paths WHERE group_id=? ORDER BY path").all(group.id).map(row => row.path),
-    }));
+    const paths = this.db.query<{ shown: string }, [string]>(`SELECT coalesce(${shownPath("gp.path")}, gp.spelling) AS shown FROM group_paths gp WHERE gp.group_id=? ORDER BY shown`);
+    return this.db.query<{ id: string; name: string }, []>("SELECT id,name FROM groups ORDER BY name").all().map(group => ({ ...group, paths: paths.all(group.id).map(row => row.shown) }));
   }
 
   saveGroup(input: unknown): WorkspaceGroup {
     const value = object(input);
     const name = string(value.name).trim();
-    const paths = Array.isArray(value.paths) ? [...new Set(value.paths.filter((entry): entry is string => typeof entry === "string"))] : [];
-    if (!name || name.length > 80 || paths.length < 2 || paths.length > 100) throw new Error("Choose a name and at least two source folders.");
+    // A group holds folders, so the paths are told apart by key: two spellings of one folder are one folder, stored
+    // with the spelling it is shown with, or else with the one the group already holds or the request gives.
+    const folders = new Map<string, string>();
+    for (const path of Array.isArray(value.paths) ? value.paths : []) {
+      if (typeof path === "string" && !folders.has(folderKey(path))) folders.set(folderKey(path), path);
+    }
+    if (!name || name.length > 80 || folders.size < 2 || folders.size > 100) throw new Error("Choose a name and at least two source folders.");
     const id = string(value.id) || randomUUID();
-    for (const path of paths) {
-      const existing = this.db.query<{ group_id: string }, [string]>("SELECT group_id FROM group_paths WHERE path=?").get(path);
+    const recorded = this.db.query<{ shown: string | null }, [string]>(`SELECT ${shownPath("?")} AS shown`);
+    for (const [folder, path] of folders) {
+      const existing = this.db.query<{ group_id: string; spelling: string }, [string]>("SELECT group_id, spelling FROM group_paths WHERE path=?").get(folder);
       if (existing && existing.group_id !== id) throw new Error("A source folder already belongs to another group. Ungroup it first.");
+      const shown = recorded.get(folder)!.shown;
       // A group keeps a folder whose recordings have all left the index, so saving the group again must not refuse it.
-      if (!existing && !this.db.query("SELECT 1 FROM sessions WHERE cwd=?").get(path)) throw new Error("Unknown source folder.");
+      if (!existing && shown === null) throw new Error("Unknown source folder.");
+      folders.set(folder, shown ?? existing?.spelling ?? path);
     }
     this.db.transaction(() => {
       this.db.query("INSERT INTO groups VALUES (?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name").run(id, name);
       this.db.query("DELETE FROM group_paths WHERE group_id=?").run(id);
-      for (const path of paths) this.db.query("INSERT INTO group_paths VALUES (?,?)").run(path, id);
+      for (const [folder, spelling] of folders) this.db.query("INSERT INTO group_paths(path,group_id,spelling) VALUES (?,?,?)").run(folder, id, spelling);
     })();
     this.workspaceUsage = null;
     this.index.emit();
-    return { id, name, paths };
+    return this.groups().find(group => group.id === id)!;
   }
 
   deleteGroup(id: string): void {
@@ -881,28 +912,34 @@ export class RecordingQueries {
       `SELECT count(*) AS sessions,coalesce(sum(messages),0) AS messages,coalesce(sum(tools),0) AS tools,coalesce(sum(errors),0) AS errors,coalesce(sum(warnings),0) AS malformedLines,coalesce(sum(unrecognized),0) AS unrecognizedRecords,
         coalesce(sum(degraded),0) AS degradedRecords,coalesce(sum(missing_since!=''),0) AS keptRecordings,
         coalesce(sum(warnings>0),0) AS malformedRecordings,coalesce(sum(degraded>0),0) AS degradedRecordings FROM sessions`).get()!;
-    const sources = this.db.query<{ cwd: string; count: number; mainCount: number }, []>("SELECT cwd,count(*) AS count,sum(CASE WHEN agent=0 THEN 1 ELSE 0 END) AS mainCount FROM sessions GROUP BY cwd ORDER BY count(*) DESC").all();
+    // One row per folder, with the group that holds it, the spelling it is shown with, and its recordings.
+    const sources = this.db.query<{ folder: string; groupId: string | null; path: string; count: number; mainCount: number }, []>(
+      `SELECT s.folder, gp.group_id AS groupId, ${shownPath("s.folder")} AS path, count(*) AS count, sum(CASE WHEN s.agent=0 THEN 1 ELSE 0 END) AS mainCount
+        FROM sessions s ${groupJoin} GROUP BY s.folder ORDER BY count(*) DESC`).all();
     const groups = this.groups();
     if (!this.workspaceUsage) {
       const usageRows = this.db.query<UsageSummary & { workspace: string }, []>(`WITH ranked AS (
-        SELECT usage.*, coalesce(gp.group_id,s.cwd) AS workspace,
-          row_number() OVER (PARTITION BY coalesce(gp.group_id,s.cwd),request_key ORDER BY sidechain,
+        SELECT usage.*, ${workspaceId} AS workspace,
+          row_number() OVER (PARTITION BY ${workspaceId},request_key ORDER BY sidechain,
             input+output+cache_creation+cache_read DESC, recorded DESC, cost DESC, effort IS NULL, s.started, s.id) AS position
         FROM usage_records usage JOIN sessions s ON s.id=usage.session_id
-        LEFT JOIN group_paths gp ON gp.path=s.cwd
+        ${groupJoin}
       ) SELECT workspace,${usageColumns} FROM ranked WHERE position=1 GROUP BY workspace`).all();
       this.workspaceUsage = new Map(usageRows.map(({ workspace, ...usage }) => [workspace, usage]));
     }
     const usageByWorkspace = this.workspaceUsage;
-    const workspaces = groups.map(group => ({ ...group, grouped: true, count: sources.filter(row => group.paths.includes(row.cwd)).reduce((sum, row) => sum + row.count, 0), mainCount: sources.filter(row => group.paths.includes(row.cwd)).reduce((sum, row) => sum + row.mainCount, 0), usage: usageByWorkspace.get(group.id) || emptyUsage() }));
-    for (const source of sources) if (!groups.some(group => group.paths.includes(source.cwd))) {
-      workspaces.push({ id: source.cwd || "unknown", name: pathName(source.cwd), paths: [source.cwd], count: source.count, mainCount: source.mainCount, grouped: false, usage: usageByWorkspace.get(source.cwd) || emptyUsage() });
+    const held = (group: WorkspaceGroup) => sources.filter(row => row.groupId === group.id);
+    const workspaces = groups.map(group => ({ ...group, grouped: true, count: held(group).reduce((sum, row) => sum + row.count, 0), mainCount: held(group).reduce((sum, row) => sum + row.mainCount, 0), usage: usageByWorkspace.get(group.id) || emptyUsage() }));
+    // A folder outside every group is a workspace of its own, identified by its key so that the id stays the same
+    // whichever spelling its latest recording carries.
+    for (const source of sources) if (source.groupId === null) {
+      workspaces.push({ id: source.folder || "unknown", name: pathName(source.path), paths: [source.path], count: source.count, mainCount: source.mainCount, grouped: false, usage: usageByWorkspace.get(source.folder) || emptyUsage() });
     }
     return {
       ...totals, unreadableSources: this.index.scanWarnings, keptConflicts: [...this.index.keptConflicts],
       warnings: totals.malformedLines + totals.degradedRecords + this.index.scanWarnings + this.index.keptConflicts.length,
       groups, workspaces: workspaces.sort((left, right) => right.count - left.count),
-      folders: sources.map(row => ({ path: row.cwd, count: row.count, mainCount: row.mainCount })),
+      folders: sources.map(row => ({ path: row.path, count: row.count, mainCount: row.mainCount })),
       mainSessions: sources.reduce((sum, row) => sum + row.mainCount, 0),
       mainBookmarked: this.db.query<{ count: number }, []>("SELECT count(*) AS count FROM bookmarks b JOIN sessions s ON b.session_id=s.id WHERE s.agent=0").get()!.count,
       bookmarked: this.db.query<{ count: number }, []>("SELECT count(*) AS count FROM bookmarks b JOIN sessions s ON b.session_id=s.id").get()!.count,

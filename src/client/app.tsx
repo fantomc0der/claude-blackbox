@@ -4,6 +4,7 @@ import { announcedChange, forgetAnnouncedChanges, isAbort, request } from "./lib
 import { dismissable, rememberFocus } from "./lib/dismissable";
 import { withLocalDays } from "./lib/format";
 import { createLocation } from "./lib/location";
+import { findWorkspace } from "./lib/workspaces";
 import { dismissible, indexWarnings, removalNotice, type DismissedWarnings } from "./lib/notices";
 import { replayKeys } from "./lib/replay-filters";
 import { createRefreshQueue } from "./lib/refresh-queue";
@@ -90,7 +91,7 @@ export function App() {
   });
 
   createEffect(() => ({ catalog: catalog(), workspace: params().get("workspace") }), ({ catalog, workspace }) => {
-    if (catalog && workspace && !catalog.workspaces.some(entry => entry.id === workspace)) navigate({ workspace: null, cwd: null, offset: null }, true);
+    if (catalog && workspace && !findWorkspace(catalog.workspaces, workspace)) navigate({ workspace: null, cwd: null, offset: null }, true);
   });
   createEffect(() => ({ open: navOpen(), mobile: mobile() }), ({ open, mobile }, previous) => {
     if (!mobile) return;
@@ -277,7 +278,7 @@ export function App() {
     });
   };
   const dialogOpen = () => groupOpen() && Boolean(catalog());
-  const currentWorkspace = () => catalog()?.workspaces.find(workspace => workspace.id === params().get("workspace"));
+  const currentWorkspace = () => findWorkspace(catalog()?.workspaces || [], params().get("workspace"));
   // A recording opened from the keyboard moves focus to its heading once it has loaded, so the next Tab continues into the
   // replay instead of through every remaining row. Escape or Close replay still returns focus to the row. Focus moves only
   // while it still sits on the row that opened the recording, or on the body once a narrow layout has hidden that row, so a

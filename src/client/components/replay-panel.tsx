@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, flush, For, Match, Show, Switch, untrack } from "solid-js";
 import type { ContentBlock, EventPage, FindMatches, RemovedRecording, ReplayEvent, Session, SessionFamily, SessionSummary, SummaryRecord } from "../../shared/types";
 import { stripAnsi } from "../../shared/ansi";
+import { sameFolder } from "../../shared/folders";
 import { isAbort, request } from "../lib/api";
 import { contentToText, getToolInput, isApiError, isRecord, isToolResultEvent, requestMessageRuns, toolPreview, truncate } from "../lib/content";
 import { dismissableDetails } from "../lib/dismissable";
@@ -113,6 +114,8 @@ export function ReplayPanel(props: { id: string; session: Session | null; revisi
   const [tool, setTool] = createSignal(initialFilters.tool);
   const [model, setModel] = createSignal(initialFilters.model);
   const [cwd, setCwd] = createSignal(initialFilters.cwd);
+  // The filter lists a folder once, so a link that spells it another way selects the listed spelling.
+  const shownCwd = () => page()?.facets.directories.find(directory => sameFolder(directory, cwd())) ?? cwd();
   const [after, setAfter] = createSignal(initialFilters.after);
   const [before, setBefore] = createSignal(initialFilters.before);
   const [errorsOnly, setErrorsOnly] = createSignal(initialFilters.errors);
@@ -358,7 +361,7 @@ export function ReplayPanel(props: { id: string; session: Session | null; revisi
     const changed = new Set<string>();
     let directory = "";
     for (const event of visibleEvents()) {
-      if (event.cwd && event.cwd !== directory) {
+      if (event.cwd && !sameFolder(event.cwd, directory)) {
         changed.add(event.id);
         directory = event.cwd;
       }
@@ -763,7 +766,7 @@ export function ReplayPanel(props: { id: string; session: Session | null; revisi
         <label for="replay-focused-view">Focused replay view<select id="replay-focused-view" aria-label="Focused replay view" value={kind()} onChange={event => changeKind(event.currentTarget.value)}><For each={[["conversation", "Conversation"], ["tool", "Tools"], ["prompts", "Prompts"], ["responses", "Responses"], ["edits", "Edits"], ["thinking", "Thinking"], ["system", "System"], ["all", "All events"]]}>{([value, label]) => <option value={value}>{label}</option>}</For></select></label>
         <label for="replay-tool">Observed tool<select id="replay-tool" aria-label="Observed tool" value={tool()} onChange={event => changeFilter("replayTool", event.currentTarget.value)}><option value="">Any tool</option><For each={withSelectedOption(page()?.facets.tools || [], tool())}>{value => <option value={value}>{value}</option>}</For></select></label>
         <label for="replay-model">Recorded model<select id="replay-model" aria-label="Recorded model" value={model()} onChange={event => changeFilter("replayModel", event.currentTarget.value)}><option value="">Any model</option><For each={withSelectedOption(page()?.facets.models || [], model())}>{value => <option value={value}>{value}</option>}</For></select></label>
-        <label for="replay-cwd">Working directory<select id="replay-cwd" aria-label="Working directory" value={cwd()} onChange={event => changeFilter("replayCwd", event.currentTarget.value)}><option value="">Any directory</option><For each={withSelectedOption(page()?.facets.directories || [], cwd())}>{value => <option value={value}>{value}</option>}</For></select></label>
+        <label for="replay-cwd">Working directory<select id="replay-cwd" aria-label="Working directory" value={shownCwd()} onChange={event => changeFilter("replayCwd", event.currentTarget.value)}><option value="">Any directory</option><For each={withSelectedOption(page()?.facets.directories || [], shownCwd())}>{value => <option value={value}>{value}</option>}</For></select></label>
         <label class="replay-errors"><input aria-label="Only errors" type="checkbox" checked={errorsOnly()} onChange={event => changeErrors(event.currentTarget.checked)} />Only errors</label>
         <div class="replay-date-range"><label for="replay-after">After<input id="replay-after" aria-label="After" type="date" value={after()} onChange={event => changeDate("replayAfter", event.currentTarget.value)} /></label><label for="replay-before">Before<input id="replay-before" aria-label="Before" type="date" value={before()} onChange={event => changeDate("replayBefore", event.currentTarget.value)} /></label></div>
         <button class="text-button" onClick={resetReplay}>Reset replay filters</button>

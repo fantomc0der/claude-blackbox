@@ -366,7 +366,7 @@ test("a version 19 index keeps the recordings whose files vanished before it was
   const after = await setup.open({ scan: false });
   expect(after.queries.list(new URLSearchParams()).items.map(item => [item.missingSince, item.degradedCount])).toEqual([["", 0], ["", 0], ["", 0]]);
   await after.scan();
-  expect(after.db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version).toBe(20);
+  expect(after.db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version).toBe(21);
   expect(after.queries.getSession(ids["session-a"])).toMatchObject({ bookmarked: true, eventCount: 2, title: "Swept before the upgrade" });
   expect(after.queries.getSession(ids["session-b"])).toMatchObject({ eventCount: 1, title: "Marked for re-reading, then swept" });
   expect(["session-a", "session-b", "session-c"].map(name => after.queries.getSession(ids[name])!.missingSince !== "")).toEqual([true, true, false]);
@@ -389,7 +389,7 @@ test("an index from before version 15 keeps the recordings whose files are gone 
   const after = await setup.open();
   // Version 15 marks every recording for re-reading. This one cannot be read again, so the later steps fill it where
   // it is instead of leaving it to a re-read that never comes.
-  expect(after.db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version).toBe(20);
+  expect(after.db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version).toBe(21);
   expect(after.queries.getSession(id)).toMatchObject({ title: "Swept before a long upgrade", eventCount: 3, unrecognizedCount: 0, version: "2.1.349" });
   expect(after.queries.getSession(id)!.missingSince).not.toBe("");
   expect([stored(after, id), marked(after, id)]).toEqual([3, 3]);

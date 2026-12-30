@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { FolderCount, Workspace } from "../src/shared/types";
 import { emptyUsage } from "../src/server/usage";
-import { selectFolders, shownCount, shownPaths, sourceFolders, visibleWorkspaces, workspaceSort } from "../src/client/lib/workspaces";
+import { findWorkspace, selectFolders, shownCount, shownPaths, sourceFolders, visibleWorkspaces, workspaceSort } from "../src/client/lib/workspaces";
 
 function workspace(name: string, count: number, costUSD: number): Workspace {
   return { id: `/work/${name}`, name, paths: [`/work/${name}`], count, grouped: false, usage: { ...emptyUsage(), requests: 1, costUSD } };
@@ -94,6 +94,32 @@ describe("workspace navigation", () => {
     expect(selectFolders(selected, [], true)).toEqual(selected);
     expect(selectFolders(selected, [], false)).toEqual(selected);
     expect(selected).toEqual(["/work/hidden", "/work/b"]);
+  });
+
+  test("finds the workspace a URL names by a group's id or by any spelling of a folder", () => {
+    const folder = { ...workspace("orbit", 3, 1), id: "c:\\work\\orbit", paths: ["C:\\work\\orbit"] };
+    const group = { ...workspace("Shared", 4, 1), id: "group:shared", grouped: true, paths: ["C:\\work\\clone", "/work/clone"] };
+    const unknown = { ...workspace("Unknown workspace", 1, 0), id: "unknown", paths: [""] };
+    const all = [group, folder, unknown, entries[0]!];
+    for (const value of ["c:\\work\\orbit", "C:\\work\\orbit", "C:/Work/Orbit/"]) expect(findWorkspace(all, value)).toBe(folder);
+    expect(findWorkspace(all, "group:shared")).toBe(group);
+    expect(findWorkspace(all, "unknown")).toBe(unknown);
+    expect(findWorkspace(all, "/work/orbit-10/")).toBe(entries[0]);
+    // A group is named by its id alone, a grouped folder has no workspace of its own, and POSIX case stays significant.
+    for (const value of ["GROUP:SHARED", "C:\\work\\clone", "/work/Orbit-10", "", null]) expect(findWorkspace(all, value)).toBeUndefined();
+  });
+
+  test("matches folders by key between the catalog's lists and across spellings", () => {
+    const group = { ...workspace("Shared", 4, 1), id: "group:shared", grouped: true, paths: ["c:\\work\\orbit", "/work/agent"] };
+    const folders: FolderCount[] = [{ path: "C:\\work\\orbit", count: 3, mainCount: 2 }, { path: "/work/agent/", count: 1, mainCount: 0 }];
+    expect(sourceFolders({ workspaces: [group], folders }, { agents: false })).toEqual([{ path: "c:\\work\\orbit", group: "group:shared", count: 3, mainCount: 2 }]);
+    expect(sourceFolders({ workspaces: [group], folders }, { agents: false, keep: ["/work/agent/"] }).map(source => source.path)).toEqual(["/work/agent", "c:\\work\\orbit"]);
+    expect(shownPaths(group, folders, false)).toEqual(["c:\\work\\orbit"]);
+    expect(shownPaths(group, folders, false, "/work/agent/")).toEqual(group.paths);
+    expect(shownPaths(group, [], false, "C:/WORK/ORBIT")).toEqual(["c:\\work\\orbit"]);
+    // A folder selected under one spelling is the folder in view under another.
+    expect(selectFolders(["C:\\work\\orbit"], ["c:\\work\\orbit", "/work/agent"], true)).toEqual(["C:\\work\\orbit", "/work/agent"]);
+    expect(selectFolders(["C:\\work\\orbit", "/work/agent"], ["c:/work/orbit"], false)).toEqual(["/work/agent"]);
   });
 
   test("sorts real zero cost before unknown costs and uses deterministic tie breakers", () => {

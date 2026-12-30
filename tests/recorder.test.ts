@@ -684,7 +684,7 @@ describe("recording index", () => {
     const catalog = await recorder.queries.catalog();
     expect(catalog.mainSessions).toBe(1);
     expect(catalog.mainBookmarked).toBe(0);
-    expect(catalog.workspaces.find(workspace => workspace.id === "C:\\work\\isolated-agent")?.mainCount).toBe(0);
+    expect(catalog.workspaces.find(workspace => workspace.id === "c:\\work\\isolated-agent")?.mainCount).toBe(0);
     const group = recorder.queries.saveGroup({ name: "With agent worktree", paths: [parent.cwd, "C:\\work\\isolated-agent"] });
     expect((await recorder.queries.catalog()).workspaces.find(workspace => workspace.id === group.id)).toMatchObject({ count: 5, mainCount: 1 });
     expect(recorder.queries.list(new URLSearchParams({ workspace: group.id })).total).toBe(1);

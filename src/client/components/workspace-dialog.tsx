@@ -3,6 +3,7 @@ import type { JSX } from "@solidjs/web";
 import type { Catalog, WorkspaceGroup } from "../../shared/types";
 import { request } from "../lib/api";
 import { rememberFocus } from "../lib/dismissable";
+import { folderKey, sameFolder } from "../../shared/folders";
 import { selectFolders, sourceFolders, type SourceFolder } from "../lib/workspaces";
 import { Icon } from "./icon";
 
@@ -26,13 +27,13 @@ export function WorkspaceDialog(props: { catalog: Catalog; subagents: boolean; o
   // Leaving those folders out also clears the ones ticked, so a group never takes a folder the list does not show.
   const includeAgents = (include: boolean) => {
     setAgents(include);
-    if (!include) { const shown = new Set(listed(false).map(source => source.path)); setPaths(current => current.filter(path => shown.has(path))); }
+    if (!include) { const shown = new Set(listed(false).map(source => folderKey(source.path))); setPaths(current => current.filter(path => shown.has(folderKey(path)))); }
   };
   // A folder another group already holds is listed but cannot be chosen, so select-all leaves it alone.
   const claimed = (source: SourceFolder) => Boolean(source.group && source.group !== editing());
   const state = (source: SourceFolder) => [claimed(source) ? "Already grouped" : "", !source.count ? "No recordings left" : !source.mainCount ? "Subagent recordings only" : ""].filter(Boolean).join(" · ");
   const selectable = createMemo(() => sources().filter(source => !claimed(source)).map(source => source.path));
-  const selectedInView = createMemo(() => { const chosen = new Set(paths()); return selectable().filter(path => chosen.has(path)).length; });
+  const selectedInView = createMemo(() => { const chosen = new Set(paths().map(folderKey)); return selectable().filter(path => chosen.has(folderKey(path))).length; });
   onSettled(() => { dialog.showModal(); return () => restore(dialog); });
   const clearFilter = () => { setFilter(""); filterInput.focus(); };
   const reset = () => { setName(""); setPaths([]); setEditing(""); setError(""); setFilter(""); };
@@ -82,7 +83,7 @@ export function WorkspaceDialog(props: { catalog: Catalog; subagents: boolean; o
         <input type="checkbox" disabled={!selectable().length} checked={selectable().length > 0 && selectedInView() === selectable().length} prop:indeterminate={selectedInView() > 0 && selectedInView() < selectable().length} onChange={event => { const select = event.currentTarget.checked; setPaths(current => selectFolders(current, selectable(), select)); }} />
         <span>{filter().trim() ? "Select all matching" : "Select all"}</span>
       </label></Show><For each={sources()}>{source => <label class={['source-option', { disabled: claimed(source) }]}>
-        <input type="checkbox" disabled={claimed(source)} checked={paths().includes(source.path)} onChange={event => setPaths(current => event.currentTarget.checked ? [...current, source.path] : current.filter(path => path !== source.path))} />
+        <input type="checkbox" disabled={claimed(source)} checked={paths().some(path => sameFolder(path, source.path))} onChange={event => { const checked = event.currentTarget.checked; setPaths(current => checked ? selectFolders(current, [source.path], true) : current.filter(path => !sameFolder(path, source.path))); }} />
         <Icon name="folder" /><span>{source.path || "Unknown source"}<Show when={state(source)}><small>{state(source)}</small></Show></span>
       </label>}</For><Show when={!sources().length}><div class="source-empty" role="status"><span>{filter().trim() ? `No folders match “${filter().trim()}”.` : "No recorded folders yet."}</span><Show when={filter().trim()}><button type="button" class="text-button" onClick={clearFilter}>Clear filter</button></Show></div></Show></div>
       <Show when={agentOnly()}><label class="checkbox-label source-agents"><input type="checkbox" checked={agents()} onChange={event => includeAgents(event.currentTarget.checked)} /><span>{agentOnly() === 1 ? "Include 1 folder that holds only subagent recordings" : `Include ${agentOnly()} folders that hold only subagent recordings`}</span></label></Show>
